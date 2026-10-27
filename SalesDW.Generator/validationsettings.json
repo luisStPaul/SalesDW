@@ -1,0 +1,199 @@
+{
+  // Comments are allowed: the .NET JSON configuration provider ignores them.
+  "Validation": {
+
+    // ---------------------------------------------------------------
+    // RUN: how this run behaves
+    // ---------------------------------------------------------------
+    "Run": {
+      "RunName": "local-dev",
+      "RandomMode": "Deterministic", // Deterministic (seeded, repeatable) | Random (NEWID, different every run)
+      "Seed": 12345, // used only when RandomMode = Deterministic
+      "DryRun": false, // true = log the generated SQL, execute nothing
+      "AllowedDatabases": [ "Northwind", "NorthwindDW" ] // safety: refuse to modify any other database
+    },
+
+    // ---------------------------------------------------------------
+    // CONNECTIONS (keep real credentials out of source control:
+    // override with environment variables, e.g.
+    //   Validation__Connections__Target = "Server=...;..." )
+    // ---------------------------------------------------------------
+    "Connections": {
+      "Source": "Server=localhost;Database=Northwind;Integrated Security=true;TrustServerCertificate=true",
+      "Target": "Server=localhost;Database=NorthwindDW;Integrated Security=true;TrustServerCertificate=true",
+      "CommandTimeoutSeconds": 120
+    },
+
+    // ---------------------------------------------------------------
+    // BASELINE: copies of the source tables that the run works on
+    // ---------------------------------------------------------------
+    "Baseline": {
+      "TableSuffix": "_Baseline",
+      "RecreateOnStart": true, // drop and re-copy at the start of every run
+      "Tables": [ "dbo.Customers", "dbo.Orders", "dbo.OrderDetails" ]
+    },
+
+    // ---------------------------------------------------------------
+    // TIMESTAMPS: realistic times and audit columns
+    // ---------------------------------------------------------------
+    "Timestamps": {
+      "AddTimeOfDayToOrderDate": true,
+      "BusinessHoursStart": "08:00:00", // generated order times fall inside this window
+      "BusinessHoursEnd": "20:00:00",
+      "Precision": 3, // datetime2(3) = milliseconds
+      "AuditColumnsInUtc": true, // CreatedAt/ModifiedAt stored in UTC
+      "LocalUtcOffsetHours": -6, // Central time; converts local OrderDate to UTC audit times
+      "CreatedAt": {
+        "WebOrderPercent": 85, // the rest are "imported / entered later"
+        "WebDelaySeconds": {
+          "Min": 1,
+          "Max": 300
+        },
+        "ImportDelayHours": {
+          "Min": 2,
+          "Max": 72
+        }
+      },
+      "ModifiedAt": {
+        "UnshippedEqualsCreatedAt": true,
+        "AfterShippedHours": {
+          "Min": 0,
+          "Max": 48
+        }
+      }
+    },
+
+    // ---------------------------------------------------------------
+    // TABLES: keys and defect injection, per table.
+    // Every defect uses EITHER "Count" (exact rows) OR "Percent" (of the table's rows).
+    // ---------------------------------------------------------------
+    "Tables": [
+      {
+        "Name": "dbo.Orders",
+        "KeyColumns": [ "OrderID" ],
+        "Defects": {
+          "MissingRows": {
+            "Enabled": true,
+            "Count": 5
+          },
+          "DuplicateRows": {
+            "Enabled": true,
+            "Percent": 0.5
+          },
+          "ExtraRows": {
+            "Enabled": true,
+            "Count": 1
+          },
+          "NullValues": {
+            "Enabled": true,
+            "Count": 2,
+            "Columns": [ "ShipCity" ]
+          },
+          "CaseChanges": {
+            "Enabled": true,
+            "Count": 2,
+            "Columns": [ "ShipName" ]
+          },
+          "WhitespaceChanges": {
+            "Enabled": false,
+            "Count": 2,
+            "Columns": [ "ShipCountry" ]
+          },
+          "NumericChanges": {
+            "Enabled": true,
+            "Count": 4,
+            "Columns": [ "Freight" ],
+            "Delta": 0.03
+          },
+          "TimestampShifts": {
+            "Enabled": true,
+            "Count": 3,
+            "Columns": [ "OrderDate" ],
+            "ShiftSeconds": {
+              "Min": 1,
+              "Max": 5
+            }
+          },
+          "OrphanForeignKeys": {
+            "Enabled": true,
+            "Count": 1,
+            "Columns": [ "CustomerID" ]
+          }
+        }
+      },
+      {
+        "Name": "dbo.OrderDetails",
+        "KeyColumns": [ "OrderID", "ProductID" ],
+        "Defects": {
+          "MissingRows": {
+            "Enabled": true,
+            "Percent": 0.25
+          },
+          "DuplicateRows": {
+            "Enabled": true,
+            "Count": 3
+          },
+          "NumericChanges": {
+            "Enabled": true,
+            "Count": 4,
+            "Columns": [ "UnitPrice" ],
+            "Delta": 0.01
+          }
+        }
+      },
+      {
+        "Name": "dbo.Customers",
+        "KeyColumns": [ "CustomerID" ],
+        "Defects": {
+          "CaseChanges": {
+            "Enabled": true,
+            "Count": 2,
+            "Columns": [ "CompanyName" ]
+          },
+          "WhitespaceChanges": {
+            "Enabled": true,
+            "Count": 2,
+            "Columns": [ "City" ]
+          }
+        }
+      }
+    ],
+
+    // ---------------------------------------------------------------
+    // COMPARISON: what counts as "different"
+    // ---------------------------------------------------------------
+    "Comparison": {
+      "CaseSensitive": true,
+      "TrimStrings": false, // true = 'ABC ' equals 'ABC'
+      "NumericTolerance": 0.0, // e.g. 0.01 to ignore rounding differences
+      "TimestampToleranceMs": 0,
+      "TreatNullAndEmptyAsEqual": false,
+      "MaxMismatchesToReport": 100
+    },
+
+    // ---------------------------------------------------------------
+    // INCREMENTAL LOAD testing (watermark on ModifiedAt)
+    // ---------------------------------------------------------------
+    "IncrementalLoad": {
+      "Enabled": false,
+      "WatermarkColumn": "ModifiedAt",
+      "RowsModifiedAfterWatermark": {
+        "Enabled": true,
+        "Count": 10
+      },
+      "RowsAtExactWatermark": {
+        "Enabled": true,
+        "Count": 2
+      } // catches > vs >= bugs
+    },
+
+    // ---------------------------------------------------------------
+    // REPORTING
+    // ---------------------------------------------------------------
+    "Reporting": {
+      "LogTable": "dbo.ValidationLog",
+      "OutputFolder": "TestResults",
+      "FailOnAnyFailure": true
+    }
+  }
+}

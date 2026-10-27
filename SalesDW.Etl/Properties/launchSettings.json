@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "SalesDW.Etl": {
+      "commandName": "Project"
+    },
+    "Container (Dockerfile)": {
+      "commandName": "Docker"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "SalesDW.Generator": {
+      "commandName": "Project"
+    },
+    "Container (Dockerfile)": {
+      "commandName": "Docker"
+    }
+  }
+}
