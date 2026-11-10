@@ -35,24 +35,29 @@ namespace SalesDW.Generator
             try { p = Process.Start(psi); }
             catch (Win32Exception) { return false; }   // docker CLI not installed / not on PATH
 
-            using (p!)
+            if (p is not null)
             {
-                // Drain output so the process can't block on a full buffer
-                var stdout = p.StandardOutput.ReadToEndAsync();
-                var stderr = p.StandardError.ReadToEndAsync();
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                try
+                using (p!)
                 {
-                    await p.WaitForExitAsync(cts.Token);
-                    await Task.WhenAll(stdout, stderr);
-                    return p.ExitCode == 0;
-                }
-                catch (OperationCanceledException)
-                {
-                    p.Kill(entireProcessTree: true);       // daemon hanging during startup
-                    return false;
+                    // Drain output so the process can't block on a full buffer
+                    var stdout = p.StandardOutput.ReadToEndAsync();
+                    var stderr = p.StandardError.ReadToEndAsync();
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    try
+                    {
+                        await p.WaitForExitAsync(cts.Token);
+                        await Task.WhenAll(stdout, stderr);
+                        return p.ExitCode == 0;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        p.Kill(entireProcessTree: true);       // daemon hanging during startup
+                        return false;
+                    }
                 }
             }
+
+            return false;
         }
 
         private static void StartDocker()

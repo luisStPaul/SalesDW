@@ -27,7 +27,11 @@ namespace DataValidation.Core.Configuration
         ///   3. environment variables, e.g. Validation__Run__Seed=999
         /// Unknown keys (typos) and invalid values fail fast with a clear message.
         /// </summary>
-        public static ValidationSettings Load(string? environment = null)
+
+        public const string RootSection = "Validation";
+
+        /// <summary>Builds the raw configuration: JSON + optional environment file + environment variables.</summary>
+        public static IConfigurationRoot BuildConfiguration(string? environment = null)
         {
             environment ??= Environment.GetEnvironmentVariable("VALIDATION_ENVIRONMENT");
 
@@ -38,14 +42,16 @@ namespace DataValidation.Core.Configuration
             if (!string.IsNullOrWhiteSpace(environment))
                 builder.AddJsonFile($"validationsettings.{environment}.json", optional: true);
 
-            builder.AddEnvironmentVariables();
+            return builder.AddEnvironmentVariables().Build();
+        }
 
-            var config = builder.Build();
-
-            var settings = config.GetSection("Validation")
+        /// <summary>Binds the whole "Validation" section and validates it.</summary>
+        public static ValidationSettings Bind(IConfiguration config)
+        {
+            var settings = config.GetSection(RootSection)
                                  .Get<ValidationSettings>(o => o.ErrorOnUnknownConfiguration = true)
                            ?? throw new InvalidOperationException(
-                                  "Section 'Validation' is missing from validationsettings.json.");
+                                  $"Section '{RootSection}' is missing from validationsettings.json.");
 
             var errors = settings.Validate();
             if (errors.Count > 0)
@@ -55,6 +61,10 @@ namespace DataValidation.Core.Configuration
 
             return settings;
         }
+
+        public static ValidationSettings Load(string? environment = null) =>
+            Bind(BuildConfiguration(environment));
+
     }
 
     // =====================================================================
@@ -76,6 +86,15 @@ namespace DataValidation.Core.Configuration
         public List<string> Validate()
         {
             var errors = new List<string>();
+
+            // Verify that the Results database is never the same as the Source or Target:
+            var resultsDb = new SqlConnectionStringBuilder(Connections.Results).InitialCatalog;
+            foreach (var (name, cs) in new[] { ("Source", Connections.Source), ("Target", Connections.Target) })
+            {
+                var db = new SqlConnectionStringBuilder(cs).InitialCatalog;
+                if (string.Equals(db, resultsDb, StringComparison.OrdinalIgnoreCase))
+                    errors.Add($"Connections.Results must not be the same database as Connections.{name} ('{db}').");
+            }
 
             // --- Run / safety ---
             if (Run.AllowedDatabases.Count == 0)
@@ -174,8 +193,16 @@ namespace DataValidation.Core.Configuration
 
     public sealed class ConnectionSettings
     {
+        public string Master { get; set; } = "";
+
         public string Source { get; set; } = "";
+
         public string Target { get; set; } = "";
+
+        public string Results { get; set; } = "";
+
+        public string PostgreSqlConn { get; set; } = "";
+
         public int CommandTimeoutSeconds { get; set; } = 120;
     }
 
@@ -315,30 +342,30 @@ namespace DataValidation.Core.Configuration
         public bool FailOnAnyFailure { get; set; } = true;
     }
 
-    // =====================================================================
-    // RANDOMNESS - one switch for C# and SQL
-    // =====================================================================
-    public sealed class RandomSource
-    {
-        private readonly RunSettings _run;
-        public RandomSource(RunSettings run) => _run = run;
+    ////// =====================================================================
+    ////// RANDOMNESS - one switch for C# and SQL
+    ////// =====================================================================
+    ////public sealed class RandomSource
+    ////{
+    ////    private readonly RunSettings _run;
+    ////    public RandomSource(RunSettings run) => _run = run;
 
-        /// <summary>C#-side random generator (seeded when Deterministic).</summary>
-        public Random CreateRandom() =>
-            _run.RandomMode == RandomMode.Deterministic ? new Random(_run.Seed) : new Random();
+    ////    /// <summary>C#-side random generator (seeded when Deterministic).</summary>
+    ////    public Random CreateRandom() =>
+    ////        _run.RandomMode == RandomMode.Deterministic ? new Random(_run.Seed) : new Random();
 
-        /// <summary>
-        /// SQL expression returning a non-negative BIGINT "random" number per row.
-        ///   Deterministic: same value for the same key + salt + seed on every run.
-        ///   Random:        NEWID-based, different every run.
-        /// keyExpression comes from your code (e.g. "b.OrderID"), never from user input.
-        /// salt distinguishes uses, so CreatedAt and ModifiedAt don't get the same number.
-        /// </summary>
-        public string SqlRandom(string keyExpression, string salt) =>
-            _run.RandomMode == RandomMode.Deterministic
-                ? $"ABS(CAST(CHECKSUM({_run.Seed}, N'{salt.Replace("'", "''")}', {keyExpression}) AS BIGINT))"
-                : "ABS(CAST(CHECKSUM(NEWID()) AS BIGINT))";
-    }
+    ////    /// <summary>
+    ////    /// SQL expression returning a non-negative BIGINT "random" number per row.
+    ////    ///   Deterministic: same value for the same key + salt + seed on every run.
+    ////    ///   Random:        NEWID-based, different every run.
+    ////    /// keyExpression comes from your code (e.g. "b.OrderID"), never from user input.
+    ////    /// salt distinguishes uses, so CreatedAt and ModifiedAt don't get the same number.
+    ////    /// </summary>
+    ////    public string SqlRandom(string keyExpression, string salt) =>
+    ////        _run.RandomMode == RandomMode.Deterministic
+    ////            ? $"ABS(CAST(CHECKSUM({_run.Seed}, N'{salt.Replace("'", "''")}', {keyExpression}) AS BIGINT))"
+    ////            : "ABS(CAST(CHECKSUM(NEWID()) AS BIGINT))";
+    ////}
 
     // =====================================================================
     // USAGE EXAMPLE (NUnit): load once for the whole test run

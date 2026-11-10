@@ -1,20 +1,136 @@
 ﻿using Dapper;
+using DataValidation.Core.Configuration;
+using DataValidation.Core.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.SqlServer.Management.Common;
-using Microsoft.SqlServer.Management.Smo;
 using Npgsql;
+using NUnit.Framework;
+using Serilog;
 using Testcontainers.PostgreSql;
+using static DataValidation.Core.Data.SqlExecutor;
+using static SalesDW.Generator.NorthwindDataHelpers;
+using static SalesDW.Generator.SqlServerDdl;
+using static SalesDW.Generator.SQLTemplates;
+using ConfigurationSettings = DataValidation.Core.Configuration;
 
 namespace SalesDW.Generator
 {
     public static class DataHelpers
     {
-        private const string SqlServerMasterConn = "Server=localhost;Database=master;Trusted_Connection=True;TrustServerCertificate=True;";
+        private static ConfigurationSettings.ConnectionSettings _conn;
 
-        private const string SqlServerNorthwindConn = "Server=localhost;Database=Northwind;Trusted_Connection=True;TrustServerCertificate=True;";
+        /// <summary>The settings object ConnectionSettings. Available after CreateQADatabaseAndTable().</summary>
+        public static ConfigurationSettings.ConnectionSettings Conn =>
+            _conn ?? throw new InvalidOperationException("CreateQADatabaseAndTable() must be called first.");
 
-        private const string PostgreSqlConn = "Host=localhost;Database=TargetDb;Username=postgres;Password=YourPassword;";
+        public static void CreateQADatabase()
+        {
+            using var connection = new SqlConnection(_conn.Master);
+            connection.Open();
+            string createDbQuery = @"
+                IF NOT EXISTS (SELECT * FROM sys.databases WHERE name = 'DataWarehouseQA')
+                BEGIN
+                    CREATE DATABASE DataWarehouseQA;
+                END";
+            using var command = new SqlCommand(createDbQuery, connection);
+            command.ExecuteNonQuery();
+        }
 
+        public static async Task CreateTableInQADatabase(string tableName, ColumnDef[] columns, IReadOnlyList<string> primaryKey)
+        {
+            var steps = new[]
+            {
+                SqlServerDdl.CreateTable(
+                tableName,
+                columns,
+                primaryKey: primaryKey,
+                ifExists: IfTableExists.Skip)
+            };
+
+            if (primaryKey is { Count: > 0 })
+            {
+                var names = columns.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var missing = primaryKey.Where(k => !names.Contains(k)).ToList();
+                if (missing.Count > 0)
+                    throw new ArgumentException(
+                        $"CreateTable({tableName}): primary key column(s) not defined: {string.Join(", ", missing)}. " +
+                        $"Columns are: {string.Join(", ", names)}");
+            }
+
+            var dupes = columns.GroupBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+                   .Where(g => g.Count() > 1).Select(g => g.Key).ToList();
+            if (dupes.Count > 0)
+                throw new ArgumentException($"CreateTable({tableName}): duplicate column(s): {string.Join(", ", dupes)}");
+
+            var results = await DbExecutor.ExecuteStepsAsync(
+                () => new SqlConnection(_conn.Results), steps);
+
+            foreach (var r in results)
+                Console.WriteLine($"{r.Description}: {r.RowsAffected}");
+
+        }
+
+        public static async Task CreateQADatabaseAndTable()
+        {
+            Log.Information("Verifying QA database and tables exist. Otherwise, create them.");
+            var settings = SettingsLoader.Load();
+
+            _conn = settings.Connections;
+
+            // Persistent results DB: create if missing, never dropped
+            await SqlServerDdl.EnsureExistsAsync(_conn.Results);
+            await DbExecutor.ExecuteStepsAsync(() => new SqlConnection(_conn.Results), resultsSchema);
+        }
+
+        public static async Task CreateFactOrderLineTable()
+        {
+            Log.Information("Creating FactOrderLine table in QA database.");
+            await DbExecutor.ExecuteStepsAsync(() => new SqlConnection(_conn.Source), factOrderLineSchema);
+        }
+
+        public static async Task CreateFactOrderLineStagingTable()
+        {
+            Log.Information("Creating FactOrderLine staging table in Northwind database.");
+            var dbName = new SqlConnectionStringBuilder(_conn.Source).InitialCatalog;
+
+            try
+            {
+                using (var connection = new SqlConnection(_conn.Source))
+                {
+                    connection.Open();
+                    using var cmd = new SqlCommand(Create_FactOrderLine_StagingTable_Script, connection);
+                    cmd.ExecuteNonQuery();
+                    Log.Information($"Staging Table FactOrderLine in {dbName} database created successfully.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"Error creating 'Staging Table FactOrderLine' in {dbName} database: {ex.Message}");
+                throw;
+            }
+        }
+
+        public static async Task LoadFactOrderLineFromStagingTable()
+        {
+            Log.Information("Loading FactOrderLine table from Staging table in Northwind database.");
+            var dbName = new SqlConnectionStringBuilder(_conn.Source).InitialCatalog;
+
+            try
+            {
+                using (var connection = new SqlConnection(_conn.Source))
+                {
+                    connection.Open();
+                    using var cmd = new SqlCommand(Load_FactOrderLine_From_Staging_Script, connection);
+                    cmd.ExecuteNonQuery();
+                    Log.Information($"FactOrderLine table loaded successfully from Staging table in {dbName} database.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"Error loading 'FactOrderLine' table from Staging table in {dbName} database: {ex.Message}");
+                throw;
+            }
+        }
 
         /// <summary>
         /// Deletes the Northwind database from the local SQL Server instance if it exists.
@@ -26,17 +142,9 @@ namespace SalesDW.Generator
         {
             // Connect to 'master' since you cannot drop a database you are currently connected to.
             // Update the Server name as necessary (e.g., "localhost\\SQLEXPRESS").
-            string connectionString = SqlServerMasterConn;
+            string connectionString = _conn.Master ?? throw new InvalidOperationException("Master connection string is not configured.");
 
-            string dropScript = @"
-            IF EXISTS (SELECT * FROM sys.databases WHERE name = 'Northwind')
-            BEGIN
-                -- Kill all active connections immediately by forcing single-user mode
-                ALTER DATABASE Northwind SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
-                
-                -- Drop the database safely
-                DROP DATABASE Northwind;
-            END";
+            string dropScript = Drop_NorthwindDatabase_Script;
 
             try
             {
@@ -50,10 +158,13 @@ namespace SalesDW.Generator
                         Console.WriteLine("Northwind database deleted successfully.");
                     }
                 }
+
+                Log.Information("Northwind database deleted successfully.");
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"Error deleting database: {ex.Message}");
+                Log.Error("Error deleting Northwind database: {Message}", ex.Message);
             }
         }
 
@@ -62,21 +173,25 @@ namespace SalesDW.Generator
         /// </summary>
         /// <remarks>Requires the 'instnwnd.sql' script to be present in the project directory. Existing
         /// connections to the Northwind database are forcibly closed before dropping.</remarks>
-        public static void ResetDatabase()
+        public static void ResetDatabase(string connectionString, string databaseCreationScript, string populateDatabaseScript)
         {
-            string connectionString = SqlServerMasterConn;
 
-            using (var connection = new SqlConnection(connectionString))
+            // 1. Validate that the database can be dropped
+            var dbName = new SqlConnectionStringBuilder(connectionString).InitialCatalog;
+            if (DatabaseCanBeDropped(connectionString, _conn.Results, _conn.Master))
+                throw new InvalidOperationException($"Refusing to drop protected database '{dbName}'.");
+
+            using (var connection = new SqlConnection(_conn.Master))
             {
                 connection.Open();
 
                 // 1. Kick users out and Drop
                 string dropQuery = @"
-            IF EXISTS (SELECT * FROM sys.databases WHERE name = 'Northwind')
-            BEGIN
-                ALTER DATABASE Northwind SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
-                DROP DATABASE Northwind;
-            END";
+                    IF EXISTS (SELECT * FROM sys.databases WHERE name = 'Northwind')
+                    BEGIN
+                        ALTER DATABASE Northwind SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+                        DROP DATABASE Northwind;
+                    END";
 
                 using (var command = new SqlCommand(dropQuery, connection))
                 {
@@ -90,7 +205,7 @@ namespace SalesDW.Generator
                 // Note: The official script contains "GO" batches. 
                 // You can split by "GO" or use a library like Microsoft.SqlServer.SqlManagementObjects (SMO) 
                 // to execute scripts with batches easily.
-                using (var command = new SqlCommand(scriptText, connection))
+                using (var command = new SqlCommand(databaseCreationScript, connection))
                 {
                     command.ExecuteNonQuery();
                 }
@@ -98,72 +213,122 @@ namespace SalesDW.Generator
         }
 
         /// <summary>
-        /// Resets the Northwind database by dropping it if it exists and recreating it using the official creation
-        /// script with SQL Server Management Objects (SMO).
-        /// </summary>
-        /// <remarks>Requires the instnwnd.sql script file to be present in the application directory.
-        /// Uses a trusted connection to the local SQL Server instance.</remarks>
-        public static void ResetDatabaseWithSMO2()
-        {
-            string connectionString = SqlServerMasterConn;
-            using (var connection = new SqlConnection(connectionString))
-            {
-                connection.Open();
-                Server server = new Server(new ServerConnection(connection));
-
-                // 1. Drop the database if it exists
-                if (server.Databases.Contains("Northwind"))
-                {
-                    server.KillAllProcesses("Northwind");
-                    server.Databases["Northwind"].Drop();
-                }
-
-                // 2. Read and run the official creation script
-                string scriptText = File.ReadAllText("instnwnd.sql");
-
-                // Split the script by "GO" statements
-                var commands = scriptText.Split(new[] { "\r\nGO\r\n", "\nGO\n" }, StringSplitOptions.RemoveEmptyEntries);
-                foreach (var commandText in commands)
-                {
-                    if (!string.IsNullOrWhiteSpace(commandText))
-                    {
-                        server.ConnectionContext.ExecuteNonQuery(commandText);
-                    }
-                }
-            }
-        }
-
-        /// <summary>
         /// Drops and recreates the Northwind database, then executes the instnwnd.sql script using SQL Server
         /// Management Objects (SMO).
+        /// Note: The official script contains "GO" batches. This requires that the user splits the script into 
+        /// batches or uses SMO to execute the script properly.
         /// </summary>
         /// <remarks>Requires the instnwnd.sql script to be present in the application's base directory.
         /// Assumes a local SQL Server instance with trusted connection.</remarks>
-        public static void ResetDatabaseWithSMO()
+        public static void ResetNorthwindDatabaseWithSMO()
         {
-            // 1. Drop and recreate the empty database
-            using (var conn = new SqlConnection(SqlServerMasterConn))
+            string populateScriptPath = Path.Combine(AppContext.BaseDirectory, "instnwnd.sql");
+            string populateScript = File.ReadAllText(populateScriptPath);
+
+            var createScript = Create_Database_Script.Replace("{0}", "Northwind");
+
+            ResetDatabaseWithSMO(_conn.Source, createScript, populateScript);
+        }
+
+        public static void ResetDatabaseWithSMO(string connectionString, string createDatabaseScript, string populateDatabaseScript)
+        {
+            // 1. Validate that the database can be dropped
+            var dbName = new SqlConnectionStringBuilder(connectionString).InitialCatalog;
+            if (DatabaseCanBeDropped(connectionString, _conn.Results, _conn.Master))
             {
-                conn.Open();
-                using var cmd = new SqlCommand(@"
-                    IF DB_ID('Northwind') IS NOT NULL
-                    BEGIN
-                        ALTER DATABASE Northwind SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
-                        DROP DATABASE Northwind;
-                    END;
-                    CREATE DATABASE Northwind;", conn);
-                cmd.ExecuteNonQuery();
+                Log.Error($"Refusing to drop protected database '{dbName}'.");
+                throw new InvalidOperationException($"Refusing to drop protected database '{dbName}'.");
             }
 
-            // 2. Run the script inside Northwind (SMO handles GO batches)
-            string scriptPath = Path.Combine(AppContext.BaseDirectory, "instnwnd.sql");
-            string scriptText = File.ReadAllText(scriptPath);
-
-            using (var conn = new SqlConnection(SqlServerNorthwindConn))
+            // 2. Drop and recreate the empty database
+            try
             {
-                var serverConnection = new ServerConnection(conn);
-                serverConnection.ExecuteNonQuery(scriptText);
+                using (var connection = new SqlConnection(_conn.Master))
+                {
+                    connection.Open();
+                    using var cmd = new SqlCommand(createDatabaseScript, connection);
+                    cmd.ExecuteNonQuery();
+                    Log.Information($"{dbName} database created successfully.");
+                }
             }
+            catch (Exception ex)
+            {
+                Log.Error($"Error creating database '{dbName}': {ex.Message}");
+                throw;
+            }
+
+            // 3. Run the script to populate the database (SMO handles GO batches)
+            try
+            {
+                using (var conn = new SqlConnection(connectionString))
+                {
+                    var serverConnection = new ServerConnection(conn);
+                    serverConnection.ExecuteNonQuery(populateDatabaseScript);
+                    Log.Information($"{dbName} database populated successfully.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"Error populating database '{dbName}': {ex.Message}");
+                throw;
+            }
+        }
+
+        public static bool DatabaseCanBeDropped(string connectionString, string protectedConnectionString, string masterConnectionString)
+        {
+            var bool1 = string.Equals(connectionString, protectedConnectionString, StringComparison.OrdinalIgnoreCase);
+            var bool2 = string.Equals(connectionString, masterConnectionString, StringComparison.OrdinalIgnoreCase);
+
+            return bool1 || bool2;
+        }
+
+        /// <summary>
+        /// Adds and populates the CreatedAt and ModifiedAt columns required by the Northwind tables.
+        /// </summary>
+        public static async Task InsertColumnsIntoTables()
+        {
+            try
+            {
+                Console.WriteLine("Adding and populating CreatedAt column on Customers table...");
+                await CustomersTable_AddAndPopulateCreadtedAtColumn();
+
+                Console.WriteLine("Adding and populating ModifiedAt column on Orders table...");
+                await OrdersTable_AddAndPopulateModifiedAtColumns();
+
+                Console.WriteLine("Adding and populating CreatedAt column on OrderDetails table...");
+                await OrderDetailsTable_AddAndPopulateCreatedAtColumns();
+
+                Console.WriteLine("Adding and populating ModifiedAt column on Products table...");
+                await ProductsTable_AddAndPopulateModifiedAtColumn();
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error inserting columns into tables: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task CreateAndPopulateFlatValidationTable()
+        {
+            try
+            {
+                Console.WriteLine("Creating and loading Flat Validation table ...");
+                await CreateFlatValidationTable();
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error creating and loading Flat Validation table: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        //// Strongly-typed model representing your merged schema layout
+        public class MergedOrderRow
+        {
+            public int order_id { get; set; }
+            public string customer_id { get; set; } = string.Empty;
+            public int product_id { get; set; }
+            public decimal freight { get; set; }
         }
 
         /// <summary>
@@ -267,119 +432,374 @@ namespace SalesDW.Generator
 
         /************************************************************************************/
 
-        public static Dictionary<int, UserRecord> FetchFromSqlServer()
+        public static async Task CustomersTable_AddAndPopulateCreadtedAtColumn()
         {
-            var data = new Dictionary<int, UserRecord>();
-            using var connection = new SqlConnection(SqlServerNorthwindConn);
-            connection.Open();
+            const string Baseline = "dbo.Customers_Baseline";
 
-            // Note the T-SQL specific syntax if needed, though basic SELECT works on both
-            using var command = new SqlCommand("SELECT Id, Name, CreatedAt, Balance FROM Users", connection);
-            using var reader = command.ExecuteReader();
-
-            while (reader.Read())
+            try
             {
-                var record = new UserRecord
+                var steps = new[]
                 {
-                    Id = reader.GetInt32(0),
-                    Name = reader.GetString(1),
-                    CreatedAt = reader.GetDateTime(2),
-                    Balance = reader.GetDecimal(3)
+                SqlServerDdl.DropTableIfExists(Baseline),
+                SqlServerDdl.CopyTable("dbo.Customers", Baseline, ifExists: IfTableExists.Drop),
+                SqlServerDdl.AddColumn(Baseline, "CreatedAt", "datetime2(3)",
+                                       notNull: true, defaultSql: "SYSUTCDATETIME()"),
+                BackfillTable(table: Baseline,
+                    column: "CreatedAt",
+                    maxSecondsBefore: 365 * 86400,
+                    fallbackDate: new DateTime(1996, 7, 4),
+                    template: Set_Customers_CreatedAt_Template,
+                    "dbo.Orders")
+            };
+
+                var results = await DbExecutor.ExecuteStepsAsync(
+                    () => new SqlConnection(_conn.Source), steps);
+
+                foreach (var r in results)
+                    Console.WriteLine($"{r.Description}: {r.RowsAffected}");
+
+                Log.Information($"Successfully added and populated CreatedAt column on Customers table.");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error during Customers table modification: {ex.Message}");
+                Log.Error(ex, "Error adding and populating CreatedAt column on Customers table: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task OrdersTable_AddAndPopulateModifiedAtColumns()
+        {
+            const string Baseline = "dbo.Orders_Baseline";
+
+            try
+            {
+                var steps = new[]
+                {
+                    SqlServerDdl.DropTableIfExists(Baseline),
+                    SqlServerDdl.CopyTable("dbo.Orders", Baseline, ifExists: IfTableExists.Drop),
+                    SqlServerDdl.AddColumn(Baseline, "CreatedAt", "datetime2(3)",
+                                           notNull: true, defaultSql: "SYSUTCDATETIME()"),
+                    BackfillTable(table: Baseline,
+                        column: "CreatedAt",
+                        maxSecondsBefore: 365 * 86400,
+                        fallbackDate: new DateTime(1996, 7, 4),
+                        template: Set_Orders_CreatedAt_Template,
+                        "OrderDate")
                 };
-                data[record.Id] = record;
-            }
-            return data;
-        }
 
-        public static Dictionary<int, UserRecord> FetchFromPostgreSql()
-        {
-            var data = new Dictionary<int, UserRecord>();
-            using var connection = new NpgsqlConnection(PostgreSqlConn);
-            connection.Open();
+                var results = await DbExecutor.ExecuteStepsAsync(
+                    () => new SqlConnection(_conn.Source), steps);
 
-            using var command = new NpgsqlCommand("SELECT id, name, created_at, balance FROM users", connection);
-            using var reader = command.ExecuteReader();
+                foreach (var r in results)
+                    Console.WriteLine($"{r.Description}: {r.RowsAffected}");
 
-            while (reader.Read())
-            {
-                var record = new UserRecord
+                steps = new[]
                 {
-                    Id = reader.GetInt32(0),
-                    Name = reader.GetString(1),
-                    CreatedAt = reader.GetDateTime(2),
-                    Balance = reader.GetDecimal(3)
+                    SqlServerDdl.AddColumn(Baseline, "ModifiedAt", "datetime2(3)",
+                                           notNull: true, defaultSql: "SYSUTCDATETIME()"),
+                    BackfillTable(table: Baseline,
+                        column: "ModifiedAt",
+                        maxSecondsBefore: 365 * 86400,
+                        fallbackDate: new DateTime(1996, 7, 4),
+                        template: Set_Orders_ModifiedAt_Template,
+                        "CreatedAt")
                 };
-                data[record.Id] = record;
-            }
-            return data;
-        }
 
-        public static void ValidateData(Dictionary<int, UserRecord> source, Dictionary<int, UserRecord> target)
-        {
-            foreach (var sourceKey in source.Keys)
+                results = await DbExecutor.ExecuteStepsAsync(
+                    () => new SqlConnection(_conn.Source), steps);
+
+                foreach (var r in results)
+                    Console.WriteLine($"{r.Description}: {r.RowsAffected}");
+
+                Log.Information($"Successfully added and populated CreatedAt and ModifiedAt columns on Orders table.");
+            }
+            catch (Exception ex)
             {
-                if (!target.TryGetValue(sourceKey, out var targetRecord))
-                {
-                    Console.WriteLine($"❌ Error: Record ID {sourceKey} is missing entirely from PostgreSQL!");
-                    continue;
-                }
-
-                var srcRecord = source[sourceKey];
-
-                // 1. Case Sensitivity & Trim validation
-                if (srcRecord.Name != targetRecord.Name)
-                {
-                    Console.WriteLine($"⚠️ Mismatch ID {srcRecord.Id} (Name): SQL Server='{srcRecord.Name}' vs Postgres='{targetRecord.Name}'");
-                }
-
-                // 2. Datetime Precision validation (ignoring milliseconds if they diverge)
-                if (Math.Abs((srcRecord.CreatedAt - targetRecord.CreatedAt).TotalSeconds) > 1)
-                {
-                    Console.WriteLine($"⚠️ Mismatch ID {srcRecord.Id} (CreatedAt): SQL Server={srcRecord.CreatedAt} vs Postgres={targetRecord.CreatedAt}");
-                }
-
-                // 3. Decimal/Rounding validation
-                if (srcRecord.Balance != targetRecord.Balance)
-                {
-                    Console.WriteLine($"⚠️ Mismatch ID {srcRecord.Id} (Balance): SQL Server={srcRecord.Balance} vs Postgres={targetRecord.Balance}");
-                }
+                Console.WriteLine($"Error during Orders table modification: {ex.Message}");
+                Log.Error(ex, "Error adding and populating CreatedAt and ModifiedAt columns on Orders table: {Message}", ex.Message);
+                throw;
             }
+        }
 
-            // Check for orphaned rows that exist only in Postgres
-            foreach (var targetKey in target.Keys)
+        public static async Task OrderDetailsTable_AddAndPopulateCreatedAtColumns()
+        {
+            const string Baseline = "dbo.OrderDetails_Baseline";
+
+            try
             {
-                if (!source.ContainsKey(targetKey))
+                var steps = new[]
                 {
-                    Console.WriteLine($"❌ Error: Orphaned Record ID {targetKey} exists in PostgreSQL but not SQL Server!");
-                }
+                    SqlServerDdl.DropTableIfExists(Baseline),
+                    SqlServerDdl.CopyTable("dbo.OrderDetails", Baseline, ifExists: IfTableExists.Drop),
+                    SqlServerDdl.AddColumn(Baseline, "CreatedAt", "datetime2(3)",
+                                           notNull: true, defaultSql: "SYSUTCDATETIME()"),
+                    BackfillTable(table: Baseline,
+                        column: "CreatedAt",
+                        maxSecondsBefore: 365 * 86400,
+                        fallbackDate: new DateTime(1996, 7, 4),
+                        template: Set_OrderDetails_CreatedAt_Template,
+                        "dbo.Orders_Baseline",
+                        "OrderID")
+                };
+
+                var results = await DbExecutor.ExecuteStepsAsync(
+                    () => new SqlConnection(_conn.Source), steps);
+
+                foreach (var r in results)
+                    Console.WriteLine($"{r.Description}: {r.RowsAffected}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error during OrderDetails table modification: {ex.Message}");
+                Log.Error(ex, "Error adding and populating CreatedAt column on OrderDetails table: {Message}", ex.Message);
+                throw;
             }
         }
 
-        public class UserRecord
+        public static async Task ProductsTable_AddAndPopulateModifiedAtColumn()
         {
-            public int Id { get; set; }
-            public string Name { get; set; } = string.Empty;
-            public DateTime CreatedAt { get; set; }
-            public decimal Balance { get; set; }
+            const string Baseline = "dbo.Products_Baseline";
+
+            try
+            {
+                var steps = new[]
+                {
+                SqlServerDdl.DropTableIfExists(Baseline),
+                SqlServerDdl.CopyTable("dbo.Products", Baseline, ifExists: IfTableExists.Drop),
+                SqlServerDdl.AddColumn(Baseline, "ModifiedAt", "datetime2(3)",
+                                       notNull: true, defaultSql: "SYSUTCDATETIME()"),
+                BackfillTable(table: Baseline,
+                    column: "ModifiedAt",
+                    maxSecondsBefore: 365 * 86400,
+                    fallbackDate: new DateTime(1996, 7, 4),
+                    template: Set_Products_ModifiedAt_Template)
+            };
+
+                var results = await DbExecutor.ExecuteStepsAsync(
+                    () => new SqlConnection(_conn.Source), steps);
+
+                foreach (var r in results)
+                    Console.WriteLine($"{r.Description}: {r.RowsAffected}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error during Products table modification: {ex.Message}");
+                Log.Error(ex, "Error adding and populating ModifiedAt column on Products table: {Message}", ex.Message);
+                throw;
+            }
         }
 
-        public sealed class FetchResult<TKey, T> where TKey : notnull
+        public static async Task CreateFlatValidationTable()
         {
-            public Dictionary<TKey, T> Rows { get; } = new();
-            public List<T> Duplicates { get; } = new();   // rows whose key was already seen
-        }
+            await CreateFactOrderLineTable();
 
-        // Strongly-typed model representing your merged schema layout
-        public class MergedOrderRow
-        {
-            public int order_id { get; set; }
-            public string customer_id { get; set; } = string.Empty;
-            public int product_id { get; set; }
-            public decimal freight { get; set; }
+            await CreateFactOrderLineStagingTable();
+
+            await LoadFactOrderLineFromStagingTable();
         }
 
         /************************************************************************************/
 
+        public static async Task DataCreation_GrainCheck_Verification()
+        {
+            try
+            {
+                var grain = await SQLDataQueries.QuerySingleRowAsync(() => new SqlConnection(_conn.Target), new SqlStep("Grain check", @"
+                            SELECT (SELECT COUNT(*) FROM dbo.OrderDetails_Baseline) AS SourceLines,
+                            (SELECT COUNT(*) FROM dbo.FactOrderLine)         AS TargetRows,
+                            (SELECT COUNT(*) FROM (SELECT OrderID, ProductID FROM dbo.FactOrderLine
+                            GROUP BY OrderID, ProductID HAVING COUNT(*) > 1) d) AS DuplicateKeys;"));
 
+                int sourceLines = grain.Get<int>("SourceLines");
+                int targetRows = grain.Get<int>("TargetRows");
+                int duplicateKeys = grain.Get<int>("DuplicateKeys");
+
+                Assert.IsTrue(sourceLines == targetRows && duplicateKeys == 0);
+
+                Log.Information("Grain check -  SourceLines: {SourceLines}, TargetRows: {TargetRows}, DuplicateKeys: {DuplicateKeys}", sourceLines, targetRows, duplicateKeys);
+
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Grain Check verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task DataCreation_LookupDefaults_Verification()
+        {
+            try
+            {
+                var grain = await SQLDataQueries.QuerySingleRowAsync(() => new SqlConnection(_conn.Target), new SqlStep("Lookup Defaults", @"
+                            SELECT SUM(CASE WHEN CustomerName = N'UNKNOWN'       THEN 1 ELSE 0 END) AS UnknownCustomers,
+                                   SUM(CASE WHEN CategoryName = N'UNCATEGORIZED' THEN 1 ELSE 0 END) AS Uncategorized,
+                                   SUM(CASE WHEN EmployeeName = N'UNASSIGNED'    THEN 1 ELSE 0 END) AS Unassigned,
+                                   SUM(CASE WHEN ShipperName  = N'UNKNOWN'       THEN 1 ELSE 0 END) AS UnknownShippers
+                            FROM dbo.FactOrderLine;"));
+
+                int UnknownCustomers = grain.Get<int>("UnknownCustomers");
+                int Uncategorized = grain.Get<int>("Uncategorized");
+                int Unassigned = grain.Get<int>("Unassigned");
+                int UnknownShippers = grain.Get<int>("UnknownShippers");
+                Assert.IsTrue(UnknownCustomers == 0 && Uncategorized == 0 && Unassigned == 0 && UnknownShippers == 0);
+
+                Log.Information("Lookup Defaults -  UnknownCustomers: {UnknownCustomers}, Uncategorized: {Uncategorized}, Unassigned: {Unassigned}, UnknownShippers: {UnknownShippers}",
+                    UnknownCustomers, Uncategorized, Unassigned, UnknownShippers);
+
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Lookup Defaults verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task DataCreation_BusinessRules_Verification()
+        {
+            try
+            {
+                var grain = await SQLDataQueries.QuerySingleRowAsync(() => new SqlConnection(_conn.Target), new SqlStep("Lookup Defaults", @"
+                            SELECT
+                                SUM(CASE WHEN NetAmount > GrossAmount                                   THEN 1 ELSE 0 END) AS NetAboveGross,
+                                SUM(CASE WHEN ShipStatus = 'NOT SHIPPED' AND ShippedDate IS NOT NULL    THEN 1 ELSE 0 END) AS StatusVsShippedDate,
+                                SUM(CASE WHEN ShipStatus = 'LATE' AND ShippedDate <= RequiredDate       THEN 1 ELSE 0 END) AS LateButOnTime,
+                                SUM(CASE WHEN DaysToShip < 0                                            THEN 1 ELSE 0 END) AS ShippedBeforeOrdered,
+                                SUM(CASE WHEN OrderDateKey <> CONVERT(INT, CONVERT(CHAR(8), OrderDate, 112)) THEN 1 ELSE 0 END) AS DateKeyMismatch,
+                                SUM(CASE WHEN OrderModifiedAt < OrderCreatedAt                          THEN 1 ELSE 0 END) AS ModifiedBeforeCreated,
+                                SUM(CASE WHEN OrderCreatedAt < OrderDate                                THEN 1 ELSE 0 END) AS CreatedBeforeOrdered,  -- mind UTC vs local
+                                SUM(CASE WHEN SourceLastModifiedAt < OrderModifiedAt                    THEN 1 ELSE 0 END) AS WatermarkTooEarly,
+                                SUM(CASE WHEN LoadedAt < SourceLastModifiedAt                           THEN 1 ELSE 0 END) AS LoadedBeforeModified
+                            FROM dbo.FactOrderLine;"));
+
+                int NetAboveGross = grain.Get<int>("NetAboveGross");
+                int StatusVsShippedDate = grain.Get<int>("StatusVsShippedDate");
+                int LateButOnTime = grain.Get<int>("LateButOnTime");
+                int ShippedBeforeOrdered = grain.Get<int>("ShippedBeforeOrdered");
+                int DateKeyMismatch = grain.Get<int>("DateKeyMismatch");
+                int ModifiedBeforeCreated = grain.Get<int>("ModifiedBeforeCreated");
+                int CreatedBeforeOrdered = grain.Get<int>("CreatedBeforeOrdered");
+                int WatermarkTooEarly = grain.Get<int>("WatermarkTooEarly");
+                int LoadedBeforeModified = grain.Get<int>("LoadedBeforeModified");
+
+                Assert.IsTrue(NetAboveGross == 0 && StatusVsShippedDate == 0 && LateButOnTime == 0 && ShippedBeforeOrdered == 0);
+                Assert.IsTrue(DateKeyMismatch == 0 && ModifiedBeforeCreated == 0 && LateButOnTime == 0 && ShippedBeforeOrdered == 0);
+
+
+                ////Log.Information("Lookup Defaults -  UnknownCustomers: {UnknownCustomers}, Uncategorized: {Uncategorized}, Unassigned: {Unassigned}, UnknownShippers: {UnknownShippers}",
+                ////    UnknownCustomers, Uncategorized, Unassigned, UnknownShippers);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Business Rules verification: {Message}", ex.Message);
+                throw;
+            }
+        }
     }
 }
+
+
+/************************************************************************************/
+
+//public static Dictionary<int, UserRecord> FetchFromSqlServer()
+//{
+//    var data = new Dictionary<int, UserRecord>();
+//    using var connection = new SqlConnection(conn.Source);
+//    connection.Open();
+
+//    // Note the T-SQL specific syntax if needed, though basic SELECT works on both
+//    using var command = new SqlCommand("SELECT Id, Name, CreatedAt, Balance FROM Users", connection);
+//    using var reader = command.ExecuteReader();
+
+//    while (reader.Read())
+//    {
+//        var record = new UserRecord
+//        {
+//            Id = reader.GetInt32(0),
+//            Name = reader.GetString(1),
+//            CreatedAt = reader.GetDateTime(2),
+//            Balance = reader.GetDecimal(3)
+//        };
+//        data[record.Id] = record;
+//    }
+//    return data;
+//}
+
+//public static Dictionary<int, UserRecord> FetchFromPostgreSql()
+//{
+//    var data = new Dictionary<int, UserRecord>();
+//    using var connection = new NpgsqlConnection(PostgreSqlConn);
+//    connection.Open();
+
+//    using var command = new NpgsqlCommand("SELECT id, name, created_at, balance FROM users", connection);
+//    using var reader = command.ExecuteReader();
+
+//    while (reader.Read())
+//    {
+//        var record = new UserRecord
+//        {
+//            Id = reader.GetInt32(0),
+//            Name = reader.GetString(1),
+//            CreatedAt = reader.GetDateTime(2),
+//            Balance = reader.GetDecimal(3)
+//        };
+//        data[record.Id] = record;
+//    }
+//    return data;
+//}
+
+//public static void ValidateData(Dictionary<int, UserRecord> source, Dictionary<int, UserRecord> target)
+//{
+//    foreach (var sourceKey in source.Keys)
+//    {
+//        if (!target.TryGetValue(sourceKey, out var targetRecord))
+//        {
+//            Console.WriteLine($"❌ Error: Record ID {sourceKey} is missing entirely from PostgreSQL!");
+//            continue;
+//        }
+
+//        var srcRecord = source[sourceKey];
+
+//        // 1. Case Sensitivity & Trim validation
+//        if (srcRecord.Name != targetRecord.Name)
+//        {
+//            Console.WriteLine($"⚠️ Mismatch ID {srcRecord.Id} (Name): SQL Server='{srcRecord.Name}' vs Postgres='{targetRecord.Name}'");
+//        }
+
+//        // 2. Datetime Precision validation (ignoring milliseconds if they diverge)
+//        if (Math.Abs((srcRecord.CreatedAt - targetRecord.CreatedAt).TotalSeconds) > 1)
+//        {
+//            Console.WriteLine($"⚠️ Mismatch ID {srcRecord.Id} (CreatedAt): SQL Server={srcRecord.CreatedAt} vs Postgres={targetRecord.CreatedAt}");
+//        }
+
+//        // 3. Decimal/Rounding validation
+//        if (srcRecord.Balance != targetRecord.Balance)
+//        {
+//            Console.WriteLine($"⚠️ Mismatch ID {srcRecord.Id} (Balance): SQL Server={srcRecord.Balance} vs Postgres={targetRecord.Balance}");
+//        }
+//    }
+
+//    // Check for orphaned rows that exist only in Postgres
+//    foreach (var targetKey in target.Keys)
+//    {
+//        if (!source.ContainsKey(targetKey))
+//        {
+//            Console.WriteLine($"❌ Error: Orphaned Record ID {targetKey} exists in PostgreSQL but not SQL Server!");
+//        }
+//    }
+//}
+
+//public class UserRecord
+//{
+//    public int Id { get; set; }
+//    public string Name { get; set; } = string.Empty;
+//    public DateTime CreatedAt { get; set; }
+//    public decimal Balance { get; set; }
+//}
+
+//public sealed class FetchResult<TKey, T> where TKey : notnull
+//{
+//    public Dictionary<TKey, T> Rows { get; } = new();
+//    public List<T> Duplicates { get; } = new();   // rows whose key was already seen
+//}
+

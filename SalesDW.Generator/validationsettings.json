@@ -19,8 +19,11 @@
     //   Validation__Connections__Target = "Server=...;..." )
     // ---------------------------------------------------------------
     "Connections": {
+      "Master": "Server=localhost;Database=master;Integrated Security=true;TrustServerCertificate=true",
       "Source": "Server=localhost;Database=Northwind;Integrated Security=true;TrustServerCertificate=true",
-      "Target": "Server=localhost;Database=NorthwindDW;Integrated Security=true;TrustServerCertificate=true",
+      "Target": "Server=localhost;Database=Northwind;Integrated Security=true;TrustServerCertificate=true",
+      "Results": "Server=localhost;Database=DataWarehouseQA;Integrated Security=true;TrustServerCertificate=true",
+      "PostgreSqlConn": "Host=localhost;Database=TargetDb;Username=postgres;Password=YourPassword;",
       "CommandTimeoutSeconds": 120
     },
 
