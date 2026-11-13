@@ -8,7 +8,7 @@
     "Run": {
       "RunName": "local-dev",
       "RandomMode": "Deterministic", // Deterministic (seeded, repeatable) | Random (NEWID, different every run)
-      "Seed": 12345, // used only when RandomMode = Deterministic
+      "Seed": 123456, // used only when RandomMode = Deterministic
       "DryRun": false, // true = log the generated SQL, execute nothing
       "AllowedDatabases": [ "Northwind", "NorthwindDW" ] // safety: refuse to modify any other database
     },

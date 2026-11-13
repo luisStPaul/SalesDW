@@ -189,6 +189,18 @@ namespace DataValidation.Core.Configuration
         public int Seed { get; set; } = 12345;
         public bool DryRun { get; set; }
         public List<string> AllowedDatabases { get; set; } = new();
+
+        /*------------------------------------------------------*/
+
+        private int? _effectiveSeed;
+
+        // The seed this run actually uses. Resolved on first access, then fixed for the run.
+        public int EffectiveSeed => _effectiveSeed ??= RandomMode switch
+        {
+            RandomMode.Deterministic => Seed,
+            RandomMode.Random => Random.Shared.Next(),
+            _ => throw new InvalidOperationException($"Unknown RandomMode: {RandomMode}")
+        };
     }
 
     public sealed class ConnectionSettings

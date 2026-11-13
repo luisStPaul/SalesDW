@@ -62,14 +62,21 @@ namespace SalesDW.Generator
 
         private static void StartDocker()
         {
-            if (OperatingSystem.IsWindows())
-                Process.Start(new ProcessStartInfo(
-                    @"C:\Program Files\Docker\Docker\Docker Desktop.exe")
-                { UseShellExecute = true });
-            else if (OperatingSystem.IsMacOS())
-                Process.Start("open", "-a Docker");
-            else
-                Process.Start("systemctl", "start docker");   // needs root or sudo rights on Linux
+            try
+            {
+                if (OperatingSystem.IsWindows())
+                    Process.Start(new ProcessStartInfo(
+                        @"C:\Users\luisy\AppData\Local\Programs\DockerDesktop\Docker Desktop.exe")
+                    { UseShellExecute = true });
+                else if (OperatingSystem.IsMacOS())
+                    Process.Start("open", "-a Docker");
+                else
+                    Process.Start("systemctl", "start docker");   // needs root or sudo rights on Linux
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException("Failed to start Docker.", ex);
+            }
         }
     }
 }

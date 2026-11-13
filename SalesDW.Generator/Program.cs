@@ -12,19 +12,15 @@ namespace SalesDW.Generator
         {
             var finalStatus = RunStatus.Error;
 
+            // Initialize Serilog logging and record the run in the database
             Console.WriteLine("Reading the configuration file.");
             var settings = SettingsLoader.Load();
-            //DbConnection Results() => new SqlConnection(settings.Connections.Results);
-
-            // Record the run as RUNNING before anything else happens
-            //var run = RunContext.Start(settings.Run.RunName, settings.Reporting.OutputFolder);
-            var random = new RandomSource(settings.Run);
+            var runId = await InitializeLoggingAsync();
+            Log.Information("RandomMode {Mode}, seed {Seed}", settings.Run.RandomMode, settings.Run.EffectiveSeed);
 
             Console.WriteLine("Verify the QA Database and Tables exist. Otherwise, create them.");
             await CreateQADatabaseAndTable();
 
-            // Initialize Serilog logging and record the run in the database
-            var runId = await InitializeLoggingAsync();
 
             try
             {

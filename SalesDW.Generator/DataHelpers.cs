@@ -6,6 +6,7 @@ using Microsoft.SqlServer.Management.Common;
 using Npgsql;
 using NUnit.Framework;
 using Serilog;
+using System.Text.Json;
 using Testcontainers.PostgreSql;
 using static DataValidation.Core.Data.SqlExecutor;
 using static SalesDW.Generator.NorthwindDataHelpers;
@@ -19,9 +20,15 @@ namespace SalesDW.Generator
     {
         private static ConfigurationSettings.ConnectionSettings _conn;
 
+        private static ConfigurationSettings.RunSettings _runSettings;
+
         /// <summary>The settings object ConnectionSettings. Available after CreateQADatabaseAndTable().</summary>
         public static ConfigurationSettings.ConnectionSettings Conn =>
             _conn ?? throw new InvalidOperationException("CreateQADatabaseAndTable() must be called first.");
+
+        /// <summary>The settings object RunSettings. Available after CreateQADatabaseAndTable().</summary>
+        public static ConfigurationSettings.RunSettings RunSettings =>
+            _runSettings ?? throw new InvalidOperationException("CreateQADatabaseAndTable() must be called first.");
 
         public static void CreateQADatabase()
         {
@@ -76,6 +83,7 @@ namespace SalesDW.Generator
             var settings = SettingsLoader.Load();
 
             _conn = settings.Connections;
+            _runSettings = settings.Run;
 
             // Persistent results DB: create if missing, never dropped
             await SqlServerDdl.EnsureExistsAsync(_conn.Results);
@@ -285,25 +293,42 @@ namespace SalesDW.Generator
         /// <summary>
         /// Adds and populates the CreatedAt and ModifiedAt columns required by the Northwind tables.
         /// </summary>
-        public static async Task InsertColumnsIntoTables()
+        public static async Task InsertColumnsIntoTables(string effectiveSeed = "")
         {
             try
             {
                 Console.WriteLine("Adding and populating CreatedAt column on Customers table...");
-                await CustomersTable_AddAndPopulateCreadtedAtColumn();
+                await CustomersTable_AddAndPopulateCreadtedAtColumn(effectiveSeed);
 
                 Console.WriteLine("Adding and populating ModifiedAt column on Orders table...");
-                await OrdersTable_AddAndPopulateModifiedAtColumns();
+                await OrdersTable_AddAndPopulateModifiedAtColumns(effectiveSeed);
 
                 Console.WriteLine("Adding and populating CreatedAt column on OrderDetails table...");
-                await OrderDetailsTable_AddAndPopulateCreatedAtColumns();
+                await OrderDetailsTable_AddAndPopulateCreatedAtColumns(effectiveSeed);
 
                 Console.WriteLine("Adding and populating ModifiedAt column on Products table...");
-                await ProductsTable_AddAndPopulateModifiedAtColumn();
+                await ProductsTable_AddAndPopulateModifiedAtColumn(effectiveSeed);
             }
             catch (Exception ex)
             {
                 Log.Error(ex, "Error inserting columns into tables: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task BuildBaselines(string effectiveSeed = "")
+        {
+            try
+            {
+                Log.Information($"Baseline hashes for seed {effectiveSeed}");
+                await CustomersTable_AddAndPopulateCreadtedAtColumn(effectiveSeed);
+                await OrdersTable_AddAndPopulateModifiedAtColumns(effectiveSeed);
+                await OrderDetailsTable_AddAndPopulateCreatedAtColumns(effectiveSeed);
+                await ProductsTable_AddAndPopulateModifiedAtColumn(effectiveSeed);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error building and hashing Northwind tables: {Message}", ex.Message);
                 throw;
             }
         }
@@ -321,6 +346,28 @@ namespace SalesDW.Generator
                 throw;
             }
         }
+
+        public static async Task<BaselineHashes> BuildAndHash(int seed)
+        {
+            try
+            {
+                //await BuildBaselines(seed.ToString());   // replace with however you invoke the Generator
+
+                await InsertColumnsIntoTables(seed.ToString());
+
+                using var conn = new SqlConnection(_conn.Source);
+                BaselineHashes baselineHashes = conn.QuerySingle<BaselineHashes>(HashSql);
+
+                Log.Information($"Baseline hashes for seed {seed}: Customers={baselineHashes.Customers}, OrderDetails={baselineHashes.OrderDetails}, Orders={baselineHashes.Orders}, Products={baselineHashes.Products}");
+                return baselineHashes;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error building and hashing Northwind tables for seed {Seed}: {Message}", seed, ex.Message);
+                throw;
+            }
+        }
+
 
         //// Strongly-typed model representing your merged schema layout
         public class MergedOrderRow
@@ -432,25 +479,31 @@ namespace SalesDW.Generator
 
         /************************************************************************************/
 
-        public static async Task CustomersTable_AddAndPopulateCreadtedAtColumn()
+        public static async Task CustomersTable_AddAndPopulateCreadtedAtColumn(string effectiveSeed = "")
         {
             const string Baseline = "dbo.Customers_Baseline";
+            if (string.IsNullOrWhiteSpace(effectiveSeed))
+            {
+                effectiveSeed = _runSettings.EffectiveSeed.ToString();
+            }
 
             try
             {
                 var steps = new[]
                 {
-                SqlServerDdl.DropTableIfExists(Baseline),
-                SqlServerDdl.CopyTable("dbo.Customers", Baseline, ifExists: IfTableExists.Drop),
-                SqlServerDdl.AddColumn(Baseline, "CreatedAt", "datetime2(3)",
-                                       notNull: true, defaultSql: "SYSUTCDATETIME()"),
-                BackfillTable(table: Baseline,
-                    column: "CreatedAt",
-                    maxSecondsBefore: 365 * 86400,
-                    fallbackDate: new DateTime(1996, 7, 4),
-                    template: Set_Customers_CreatedAt_Template,
-                    "dbo.Orders")
-            };
+                    SqlServerDdl.DropTableIfExists(Baseline),
+                    SqlServerDdl.CopyTable("dbo.Customers", Baseline, ifExists: IfTableExists.Drop),
+                    SqlServerDdl.AddColumn(Baseline, "CreatedAt", "datetime2(3)",
+                                           notNull: true, defaultSql: "SYSUTCDATETIME()"),
+                    BackfillTable(table: Baseline,
+                        column: "CreatedAt",
+                        maxSecondsBefore: 365 * 86400,
+                        fallbackDate: new DateTime(1996, 7, 4),
+                        template: Set_Customers_CreatedAt_Template,
+                        "dbo.Orders",
+                        effectiveSeed,
+                        "N'Customers_Baseline.CreatedAt'")
+                };
 
                 var results = await DbExecutor.ExecuteStepsAsync(
                     () => new SqlConnection(_conn.Source), steps);
@@ -458,7 +511,9 @@ namespace SalesDW.Generator
                 foreach (var r in results)
                     Console.WriteLine($"{r.Description}: {r.RowsAffected}");
 
-                Log.Information($"Successfully added and populated CreatedAt column on Customers table.");
+                var tempp = JsonSerializer.Serialize(steps);
+
+                Log.Information($"Successfully added and populated CreatedAt column in Customers table.");
             }
             catch (Exception ex)
             {
@@ -468,9 +523,13 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task OrdersTable_AddAndPopulateModifiedAtColumns()
+        public static async Task OrdersTable_AddAndPopulateModifiedAtColumns(string effectiveSeed = "")
         {
             const string Baseline = "dbo.Orders_Baseline";
+            if (string.IsNullOrWhiteSpace(effectiveSeed))
+            {
+                effectiveSeed = _runSettings.EffectiveSeed.ToString();
+            }
 
             try
             {
@@ -485,7 +544,9 @@ namespace SalesDW.Generator
                         maxSecondsBefore: 365 * 86400,
                         fallbackDate: new DateTime(1996, 7, 4),
                         template: Set_Orders_CreatedAt_Template,
-                        "OrderDate")
+                        "OrderDate",
+                        effectiveSeed,
+                        "N'Orders_Baseline.CreatedAt'")
                 };
 
                 var results = await DbExecutor.ExecuteStepsAsync(
@@ -500,10 +561,12 @@ namespace SalesDW.Generator
                                            notNull: true, defaultSql: "SYSUTCDATETIME()"),
                     BackfillTable(table: Baseline,
                         column: "ModifiedAt",
-                        maxSecondsBefore: 365 * 86400,
+                        maxSecondsBefore: 500000,
                         fallbackDate: new DateTime(1996, 7, 4),
                         template: Set_Orders_ModifiedAt_Template,
-                        "CreatedAt")
+                        "CreatedAt",
+                        effectiveSeed,
+                        "N'Orders_Baseline.ModifiedAt'")
                 };
 
                 results = await DbExecutor.ExecuteStepsAsync(
@@ -522,9 +585,13 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task OrderDetailsTable_AddAndPopulateCreatedAtColumns()
+        public static async Task OrderDetailsTable_AddAndPopulateCreatedAtColumns(string effectiveSeed = "")
         {
             const string Baseline = "dbo.OrderDetails_Baseline";
+            if (string.IsNullOrWhiteSpace(effectiveSeed))
+            {
+                effectiveSeed = _runSettings.EffectiveSeed.ToString();
+            }
 
             try
             {
@@ -536,11 +603,13 @@ namespace SalesDW.Generator
                                            notNull: true, defaultSql: "SYSUTCDATETIME()"),
                     BackfillTable(table: Baseline,
                         column: "CreatedAt",
-                        maxSecondsBefore: 365 * 86400,
+                        maxSecondsBefore: 500000,
                         fallbackDate: new DateTime(1996, 7, 4),
                         template: Set_OrderDetails_CreatedAt_Template,
                         "dbo.Orders_Baseline",
-                        "OrderID")
+                        "OrderID",
+                        effectiveSeed,
+                        "N'OrderDetails_Baseline.CreatedAt'")
                 };
 
                 var results = await DbExecutor.ExecuteStepsAsync(
@@ -557,9 +626,13 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task ProductsTable_AddAndPopulateModifiedAtColumn()
+        public static async Task ProductsTable_AddAndPopulateModifiedAtColumn(string effectiveSeed = "")
         {
             const string Baseline = "dbo.Products_Baseline";
+            if (string.IsNullOrWhiteSpace(effectiveSeed))
+            {
+                effectiveSeed = _runSettings.EffectiveSeed.ToString();
+            }
 
             try
             {
@@ -573,7 +646,9 @@ namespace SalesDW.Generator
                     column: "ModifiedAt",
                     maxSecondsBefore: 365 * 86400,
                     fallbackDate: new DateTime(1996, 7, 4),
-                    template: Set_Products_ModifiedAt_Template)
+                    template: Set_Products_ModifiedAt_Template,
+                    effectiveSeed,
+                    "N'Products_Baseline.ModifiedAt'")
             };
 
                 var results = await DbExecutor.ExecuteStepsAsync(
@@ -597,6 +672,33 @@ namespace SalesDW.Generator
             await CreateFactOrderLineStagingTable();
 
             await LoadFactOrderLineFromStagingTable();
+        }
+
+        public static async Task DropTable_DeleteTableIfExists(string tableName)
+        {
+            try
+            {
+                var steps = new[]
+                {
+                    SqlServerDdl.DropTableIfExists(tableName),
+                };
+
+                var results = await DbExecutor.ExecuteStepsAsync(
+                    () => new SqlConnection(_conn.Source), steps);
+
+                foreach (var r in results)
+                    Console.WriteLine($"{r.Description}: {r.RowsAffected}");
+
+                var tempp = JsonSerializer.Serialize(steps);
+
+                Log.Information($"Successfully dropped the {tableName} table.");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error during {tableName} table dropping: {ex.Message}");
+                Log.Error(ex, "Error dropping {TableName} table: {Message}", tableName, ex.Message);
+                throw;
+            }
         }
 
         /************************************************************************************/

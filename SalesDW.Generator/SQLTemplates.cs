@@ -130,7 +130,7 @@ namespace SalesDW.Generator
         public const string Set_Customers_CreatedAt_Template = @"
             UPDATE b
             SET b.{1} = DATEADD(SECOND,
-                            -(1 + ABS(CAST(CHECKSUM(NEWID()) AS BIGINT)) % @maxSeconds),
+                            -(1 + ABS(CAST(CHECKSUM(b.CustomerID, {3}, {4}) AS BIGINT)) % @maxSeconds),
                             COALESCE(f.FirstOrderDate, @fallback))
             FROM {0} b
             LEFT JOIN (SELECT CustomerID, MIN(OrderDate) AS FirstOrderDate
@@ -140,33 +140,34 @@ namespace SalesDW.Generator
         public const string Set_Orders_CreatedAt_Template = @"
             UPDATE b
             SET b.{1} = DATEADD(MILLISECOND,
-                            ABS(CHECKSUM(NEWID())) % 86400000,
+                            ABS(CAST(CHECKSUM(b.OrderID, {2}, {3}) AS BIGINT)) % 86400000,
                             CAST(CAST(b.{2} AS date) AS datetime))
             FROM {0} b";
 
         public const string Set_Orders_ModifiedAt_Template = @"
             UPDATE b
             SET b.{1} = DATEADD(MILLISECOND,
-                            ABS(CHECKSUM(NEWID())) % 500000,
+                            ABS(CAST(CHECKSUM(b.OrderID, {2}, {3}) AS BIGINT)) % @maxSeconds,
                             b.[CreatedAt])
-            FROM {0} b";
-
-        public const string Set_Products_ModifiedAt_Template = @"
-            UPDATE b
-            SET b.{1} = DATEADD(DAY, -(1 + ABS(CHECKSUM(NEWID())) % 365),
-                            DATEADD(MILLISECOND,
-                            ABS(CHECKSUM(NEWID())) % 86400000,
-                            CURRENT_TIMESTAMP))
             FROM {0} b";
 
         public const string Set_OrderDetails_CreatedAt_Template = @"
             UPDATE b
                SET b.{1} = DATEADD(MILLISECOND,
-                                ABS(CHECKSUM(NEWID())) % 500000,
+                                ABS(CAST(CHECKSUM(b.OrderID, {4}, {5}) AS BIGINT)) % @maxSeconds,
                                 CAST(o.{1} AS datetime))
             FROM {0} b
             JOIN {2} o
             ON o.{3} = b.{3}";
+
+        public const string Set_Products_ModifiedAt_Template = @"
+            DECLARE @anchorDate datetime2 = (SELECT MIN(OrderDate) FROM [Northwind].[dbo].[Orders]);
+            UPDATE b
+            SET b.{1} = DATEADD(DAY, -(1 + ABS(CAST(CHECKSUM(b.ProductID, {2}, {3}) AS BIGINT)) % 365),
+                            DATEADD(MILLISECOND,
+                            ABS(CAST(CHECKSUM(b.ProductID, {2}, {3}) AS BIGINT)) % @maxSeconds,
+                            @anchorDate))
+            FROM {0} b";
 
         public const string Create_FlatValidationTable_Template = @"
             DROP TABLE IF EXISTS dbo.FactOrderLine;
@@ -273,5 +274,13 @@ namespace SalesDW.Generator
                 ProductModifiedAt, SourceLastModifiedAt,
                 @LoadBatchId
             FROM dbo.vw_Map_FactOrderLine;";
+
+        public const string HashSql = """
+            SELECT
+              (SELECT CHECKSUM_AGG(CHECKSUM(*)) FROM dbo.Customers_Baseline)    AS Customers,
+              (SELECT CHECKSUM_AGG(CHECKSUM(*)) FROM dbo.OrderDetails_Baseline) AS OrderDetails,
+              (SELECT CHECKSUM_AGG(CHECKSUM(*)) FROM dbo.Orders_Baseline)       AS Orders,
+              (SELECT CHECKSUM_AGG(CHECKSUM(*)) FROM dbo.Products_Baseline)     AS Products
+            """;
     }
 }

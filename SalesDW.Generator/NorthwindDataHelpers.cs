@@ -64,6 +64,29 @@ namespace SalesDW.Generator
         {
             var sql = BuildSql(template, table, column, identifiers);
 
+            var temp = sql;
+
+            return new($"Backfill {column} on {table}", sql,
+                new Dictionary<string, object?>
+                {
+                    ["@maxSeconds"] = maxSecondsBefore,
+                    ["@fallback"] = fallbackDate
+                });
+        }
+
+        public static SqlStep BackfillTable(
+           string table,
+           string column,
+           bool isDeterministic,
+           int maxSecondsBefore,
+           DateTime fallbackDate,
+           string template,
+           params string[] identifiers)
+        {
+            var sql = BuildSql(template, table, column, identifiers);
+
+            var temp = sql;
+
             return new($"Backfill {column} on {table}", sql,
                 new Dictionary<string, object?>
                 {
@@ -160,9 +183,22 @@ namespace SalesDW.Generator
         /// </summary>
         /// <param name="name">The SQL identifier, optionally qualified with dot-separated segments.</param>
         /// <returns>The identifier with each segment delimited by square brackets.</returns>
-        private static string QuoteIdentifier(string name) =>
-            string.Join(".", name.Split('.')
-                .Select(part => "[" + part.Trim('[', ']').Replace("]", "]]") + "]"));
+        private static string QuoteIdentifier(string name)
+        {
+            if (int.TryParse(name, out int nameInt))
+            {
+                return name;
+            }
+            else if (name.StartsWith("N"))
+            {
+                return name;
+            }
+            else
+            {
+                return string.Join(".", name.Split('.')
+                    .Select(part => "[" + part.Trim('[', ']').Replace("]", "]]") + "]"));
+            }
+        }
 
         /// <summary>
         /// Formats a SQL template after quoting the table, column, and additional supplied identifiers.
