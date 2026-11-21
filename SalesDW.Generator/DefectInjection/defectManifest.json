@@ -1,0 +1,32 @@
+{
+  "Tables": {
+    "FactSales": {
+      "Key": [ "OrderID", "ProductID" ],
+      "Defects": [
+        {
+          "Type": "MissingRows",
+          "Rate": 1.0
+        },
+        {
+          "Type": "DuplicateRows",
+          "Count": 5
+        },
+        {
+          "Type": "NumericDrift",
+          "Rate": 1.5,
+          "Columns": [ "LineTotal" ],
+          "Params": { "MaxDeltaPercent": "10" }
+        },
+        {
+          "Type": "LookupFailure",
+          "Count": 3,
+          "Columns": [ "CustomerName" ]
+        }
+      ]
+    }
+  },
+  "TransformationBugs": {
+    "LineTotalIgnoresDiscount": false,
+    "UseInnerJoinForCustomers": false
+  }
+}

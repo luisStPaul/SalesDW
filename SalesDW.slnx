@@ -1,6 +1,6 @@
 <Solution>
   <Project Path="DataValidation.Core/DataValidation.Core.csproj" />
-  <Project Path="DataValidation.Tests/DataValidation.Tests.csproj" />
+  <Project Path="DataValidation.Tests/SalesDW.Validation.csproj" />
   <Project Path="SalesDW.Etl/SalesDW.Etl.csproj" />
   <Project Path="SalesDW.Generator/SalesDW.Generator.csproj" />
 </Solution>

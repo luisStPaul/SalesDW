@@ -3,13 +3,13 @@ using Serilog;
 using static SalesDW.Generator.DataHelpers;
 using static SalesDW.Generator.SerilogLogging;
 
-namespace DataValidation.Tests
+namespace SalesDW.Validation
 {
     [SetUpFixture]
     public class GlobalSetup
     {
         [OneTimeSetUp]
-        public async Task Init()
+        public async Task InitAsync()
         {
             // Initialize Serilog logging and record the run in the database
             Console.WriteLine("Reading the configuration file.");
@@ -20,7 +20,7 @@ namespace DataValidation.Tests
             //await EnsureDockerRunningAsync(TimeSpan.FromMinutes(2));
 
             Console.WriteLine("Verify the QA Database and Tables exist. Otherwise, create them.");
-            await CreateQADatabaseAndTable();
+            await CreateQADatabaseAndTableAsync();
 
         }
     }

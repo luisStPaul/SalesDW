@@ -1,13 +1,14 @@
 ﻿using DataValidation.Core.Data;
 using Microsoft.Data.SqlClient;
 using System.Text.RegularExpressions;
-using static DataValidation.Core.Data.SqlExecutor;
+using static DataValidation.Core.Data.SqlModels;
 
 namespace SalesDW.Generator
 {
     public class SqlServerDdl
     {
-        // Supporting types
+        //
+        /************************** Supporting types **************************************/
         public sealed record ColumnDef(
             string Name,
             string SqlType,              // e.g. "INT", "NVARCHAR(40)", "DECIMAL(12,2)", "DATETIME2(3)"
@@ -22,10 +23,19 @@ namespace SalesDW.Generator
             Skip    // create only if missing; keep the existing table and its data
         }
 
-        /********************************************************************************/
+        /************************** Step Methods *************************************/
 
         private static readonly string NL = Environment.NewLine;
 
+        /// <summary>
+        /// Creates a SQL step that generates a table with the specified columns and optional primary key.
+        /// </summary>
+        /// <param name="table">The name of the table to create.</param>
+        /// <param name="columns">The column definitions for the table.</param>
+        /// <param name="primaryKey">The optional column names that make up the table's primary key.</param>
+        /// <param name="ifExists">Specifies how to handle an existing table.</param>
+        /// <returns>A SQL step that creates the table.</returns>
+        /// <exception cref="ArgumentException">Thrown when <paramref name="columns"/> is empty.</exception>
         public static SqlStep CreateTable(
             string table,
             IReadOnlyList<ColumnDef> columns,
@@ -68,21 +78,6 @@ namespace SalesDW.Generator
                                       $"BEGIN{NL}{sql}{NL}END;",
                 _ => sql
             };
-
-        public static async Task EnsureExistsAsync(string connectionString, int timeoutSeconds = 120)
-        {
-            var csb = new SqlConnectionStringBuilder(connectionString);
-            var dbName = csb.InitialCatalog;
-            csb.InitialCatalog = "master";
-
-            var sql = $"IF DB_ID(@db) IS NULL CREATE DATABASE {SqlServerDdl.Q(dbName)};";
-
-            await DbExecutor.ExecuteAsync(
-                () => new SqlConnection(csb.ConnectionString),
-                new SqlStep($"Ensure database {dbName}", sql,
-                            new Dictionary<string, object?> { ["@db"] = dbName }),
-                timeoutSeconds);
-        }
 
         /// <summary>
         /// Creates a SQL step to drop a table if it exists.
@@ -150,6 +145,31 @@ namespace SalesDW.Generator
         public static SqlStep Truncate(string table) =>
             new($"Truncate {table}", $"TRUNCATE TABLE {Q(table)};");
 
+        /************************** SQL Execution Methods *********************************/
+
+        /// <summary>
+        /// Ensures that the database specified by the connection string exists, creating it when necessary.
+        /// </summary>
+        /// <param name="connectionString">The connection string containing the target database name and server details.</param>
+        /// <param name="timeoutSeconds">The command timeout, in seconds, for the database existence check and creation.</param>
+        /// <returns>A task that represents the asynchronous database existence check and creation operation.</returns>
+        public static async Task EnsureExistsAsync(string connectionString, int timeoutSeconds = 120)
+        {
+            var csb = new SqlConnectionStringBuilder(connectionString);
+            var dbName = csb.InitialCatalog;
+            csb.InitialCatalog = "master";
+
+            var sql = $"IF DB_ID(@db) IS NULL CREATE DATABASE {SqlServerDdl.Q(dbName)};";
+
+            await DbExecutor.ExecuteAsync(
+                () => new SqlConnection(csb.ConnectionString),
+                new SqlStep($"Ensure database {dbName}", sql,
+                            new Dictionary<string, object?> { ["@db"] = dbName }),
+                timeoutSeconds);
+        }
+
+        /************************* Database Management *********************************/
+
         /// <summary>
         /// Validates that the specified SQL type string matches the expected format.
         /// </summary>
@@ -162,7 +182,12 @@ namespace SalesDW.Generator
                 throw new ArgumentException($"Invalid SQL type: {sqlType}");
         }
 
-        // "dbo.Customers" -> "[dbo].[Customers]"
+        /// <summary>
+        /// Quotes each part of a SQL Server identifier using square brackets:
+        /// "dbo.Customers" -> "[dbo].[Customers]"
+        /// </summary>
+        /// <param name="name">The SQL Server identifier to quote, optionally containing dot-separated parts.</param>
+        /// <returns>The identifier with each part enclosed in square brackets.</returns>
         public static string Q(string name) =>
             string.Join(".", name.Split('.').Select(p => "[" + p.Replace("]", "]]") + "]"));
     }

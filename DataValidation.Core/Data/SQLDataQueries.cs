@@ -1,13 +1,15 @@
 ﻿using System.Data.Common;
-using static DataValidation.Core.Data.SqlExecutor;
+using static DataValidation.Core.Data.SqlModels;
 
 namespace DataValidation.Core.Data
 {
     public class SQLDataQueries
     {
         public static async Task<List<QueryRow>> QueryRowsAsync(
-        Func<DbConnection> connectionFactory, SqlStep step,
-        int commandTimeoutSeconds = 120, CancellationToken ct = default)
+        Func<DbConnection> connectionFactory,
+        SqlStep step,
+        int commandTimeoutSeconds = 120,
+        CancellationToken ct = default)
         {
             var rows = new List<QueryRow>();
             await using var connection = connectionFactory();
@@ -28,8 +30,10 @@ namespace DataValidation.Core.Data
 
         /// <summary>For queries that must return exactly one row (like your 4a check).</summary>
         public static async Task<QueryRow> QuerySingleRowAsync(
-            Func<DbConnection> connectionFactory, SqlStep step,
-            int commandTimeoutSeconds = 120, CancellationToken ct = default)
+            Func<DbConnection> connectionFactory,
+            SqlStep step,
+            int commandTimeoutSeconds = 120,
+            CancellationToken ct = default)
         {
             var rows = await QueryRowsAsync(connectionFactory, step, commandTimeoutSeconds, ct);
             return rows.Count == 1

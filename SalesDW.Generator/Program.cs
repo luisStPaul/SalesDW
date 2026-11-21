@@ -1,6 +1,8 @@
 ﻿using DataValidation.Core.Configuration;
 using DataValidation.Core.Logging;
+using SalesDW.Generator.DefectInjection;
 using Serilog;
+using System.Text.Json;
 using static SalesDW.Generator.DataHelpers;
 using static SalesDW.Generator.SerilogLogging;
 
@@ -15,12 +17,17 @@ namespace SalesDW.Generator
             // Initialize Serilog logging and record the run in the database
             Console.WriteLine("Reading the configuration file.");
             var settings = SettingsLoader.Load();
+            var connString = settings.Connections;
+            var defectInjectionSettings = settings.DefectSpecifications;
             var runId = await InitializeLoggingAsync();
-            Log.Information("RandomMode {Mode}, seed {Seed}", settings.Run.RandomMode, settings.Run.EffectiveSeed);
+            Log.Information("RandomMode: {Mode} - Seed: {Seed}", settings.Run.RandomMode, settings.Run.EffectiveSeed);
+            DefectInjector defectInjector = new DefectInjector(settings.Run.EffectiveSeed, connString.Master, "[Northwind].[dbo].[FactOrderLine]");
+            DefectManifest defectManifest = defectInjector.GetDefectManifest(defectInjectionSettings);
+            var temp = JsonSerializer.Serialize(defectManifest, new JsonSerializerOptions { WriteIndented = true });
+
 
             Console.WriteLine("Verify the QA Database and Tables exist. Otherwise, create them.");
-            await CreateQADatabaseAndTable();
-
+            await CreateQADatabaseAndTableAsync();
 
             try
             {
@@ -31,13 +38,20 @@ namespace SalesDW.Generator
                 ResetNorthwindDatabaseWithSMO();
 
                 Console.WriteLine("Insert columns in selected tables of the Northwind database...");
-                await InsertColumnsIntoTables();
+                await InsertColumnsIntoTablesAsync();
 
                 Console.WriteLine("Create And Populate Flat Validation Table...");
-                await CreateAndPopulateFlatValidationTable();
+                await CreateAndPopulateFlatValidationTableAsync();
 
-                await DataCreation_GrainCheck_Verification();
-                await DataCreation_LookupDefaults_Verification();
+                var compositeKeys = await GetCompositeKeys_FromFactOrderLineAsync();
+
+                await DataCreation_GrainCheck_VerificationAsync();
+                await DataCreation_LookupDefaults_VerificationAsync();
+
+                defectManifest = await defectInjector.InjectDefectsAsync(
+                    compositeKeys,
+                    defectManifest);
+
 
                 finalStatus = RunStatus.Completed;
             }
@@ -51,7 +65,7 @@ namespace SalesDW.Generator
             {
                 try
                 {
-                    await Logger.CloseRun(finalStatus);
+                    await Logger.CloseRunAsync(finalStatus);
                     Log.Information("Run {RunId} closed with status {Status}", runId, finalStatus);
                 }
                 catch (Exception ex)

@@ -1,4 +1,4 @@
-﻿using static DataValidation.Core.Data.SqlExecutor;
+﻿using static DataValidation.Core.Data.SqlModels;
 using static SalesDW.Generator.SqlServerDdl;
 
 namespace SalesDW.Generator
@@ -71,8 +71,10 @@ namespace SalesDW.Generator
 
         public static readonly SqlStep[] factOrderLineSchema = new SqlStep[]
         {
+            ////SqlServerDdl.CreateTable("dbo.FactOrderLine", FactOrderLineColumns,
+            ////primaryKey: new[] { "OrderID", "ProductID" }, ifExists: IfTableExists.Skip)
             SqlServerDdl.CreateTable("dbo.FactOrderLine", FactOrderLineColumns,
-            primaryKey: new[] { "OrderID", "ProductID" }, ifExists: IfTableExists.Skip)
+            primaryKey: null, ifExists: IfTableExists.Skip)
         };
 
         /// <summary>
@@ -274,6 +276,11 @@ namespace SalesDW.Generator
                 ProductModifiedAt, SourceLastModifiedAt,
                 @LoadBatchId
             FROM dbo.vw_Map_FactOrderLine;";
+
+        public const string Get_CompositeKeys_Script = @"
+            SELECT OrderID, ProductID
+            FROM dbo.FactOrderLine
+            ORDER BY OrderID, ProductID;";
 
         public const string HashSql = """
             SELECT

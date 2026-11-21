@@ -8,7 +8,7 @@ using NUnit.Framework;
 using Serilog;
 using System.Text.Json;
 using Testcontainers.PostgreSql;
-using static DataValidation.Core.Data.SqlExecutor;
+using static DataValidation.Core.Data.SqlModels;
 using static SalesDW.Generator.NorthwindDataHelpers;
 using static SalesDW.Generator.SqlServerDdl;
 using static SalesDW.Generator.SQLTemplates;
@@ -20,14 +20,14 @@ namespace SalesDW.Generator
     {
         private static ConfigurationSettings.ConnectionSettings _conn;
 
-        private static ConfigurationSettings.RunSettings _runSettings;
+        private static RunSettings _runSettings;
 
         /// <summary>The settings object ConnectionSettings. Available after CreateQADatabaseAndTable().</summary>
         public static ConfigurationSettings.ConnectionSettings Conn =>
             _conn ?? throw new InvalidOperationException("CreateQADatabaseAndTable() must be called first.");
 
         /// <summary>The settings object RunSettings. Available after CreateQADatabaseAndTable().</summary>
-        public static ConfigurationSettings.RunSettings RunSettings =>
+        public static RunSettings RunSettings =>
             _runSettings ?? throw new InvalidOperationException("CreateQADatabaseAndTable() must be called first.");
 
         public static void CreateQADatabase()
@@ -43,7 +43,7 @@ namespace SalesDW.Generator
             command.ExecuteNonQuery();
         }
 
-        public static async Task CreateTableInQADatabase(string tableName, ColumnDef[] columns, IReadOnlyList<string> primaryKey)
+        public static async Task CreateTableInQADatabaseAsync(string tableName, ColumnDef[] columns, IReadOnlyList<string> primaryKey)
         {
             var steps = new[]
             {
@@ -77,7 +77,7 @@ namespace SalesDW.Generator
 
         }
 
-        public static async Task CreateQADatabaseAndTable()
+        public static async Task CreateQADatabaseAndTableAsync()
         {
             Log.Information("Verifying QA database and tables exist. Otherwise, create them.");
             var settings = SettingsLoader.Load();
@@ -86,17 +86,17 @@ namespace SalesDW.Generator
             _runSettings = settings.Run;
 
             // Persistent results DB: create if missing, never dropped
-            await SqlServerDdl.EnsureExistsAsync(_conn.Results);
+            await EnsureExistsAsync(_conn.Results);
             await DbExecutor.ExecuteStepsAsync(() => new SqlConnection(_conn.Results), resultsSchema);
         }
 
-        public static async Task CreateFactOrderLineTable()
+        public static async Task CreateFactOrderLineTableAsync()
         {
             Log.Information("Creating FactOrderLine table in QA database.");
             await DbExecutor.ExecuteStepsAsync(() => new SqlConnection(_conn.Source), factOrderLineSchema);
         }
 
-        public static async Task CreateFactOrderLineStagingTable()
+        public static async Task CreateFactOrderLineStagingTableAsync()
         {
             Log.Information("Creating FactOrderLine staging table in Northwind database.");
             var dbName = new SqlConnectionStringBuilder(_conn.Source).InitialCatalog;
@@ -107,7 +107,7 @@ namespace SalesDW.Generator
                 {
                     connection.Open();
                     using var cmd = new SqlCommand(Create_FactOrderLine_StagingTable_Script, connection);
-                    cmd.ExecuteNonQuery();
+                    await cmd.ExecuteNonQueryAsync();
                     Log.Information($"Staging Table FactOrderLine in {dbName} database created successfully.");
                 }
             }
@@ -118,7 +118,7 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task LoadFactOrderLineFromStagingTable()
+        public static async Task LoadFactOrderLineFromStagingTableAsync()
         {
             Log.Information("Loading FactOrderLine table from Staging table in Northwind database.");
             var dbName = new SqlConnectionStringBuilder(_conn.Source).InitialCatalog;
@@ -293,21 +293,21 @@ namespace SalesDW.Generator
         /// <summary>
         /// Adds and populates the CreatedAt and ModifiedAt columns required by the Northwind tables.
         /// </summary>
-        public static async Task InsertColumnsIntoTables(string effectiveSeed = "")
+        public static async Task InsertColumnsIntoTablesAsync(string effectiveSeed = "")
         {
             try
             {
                 Console.WriteLine("Adding and populating CreatedAt column on Customers table...");
-                await CustomersTable_AddAndPopulateCreadtedAtColumn(effectiveSeed);
+                await CustomersTable_AddAndPopulateCreadtedAtColumnAsync(effectiveSeed);
 
                 Console.WriteLine("Adding and populating ModifiedAt column on Orders table...");
-                await OrdersTable_AddAndPopulateModifiedAtColumns(effectiveSeed);
+                await OrdersTable_AddAndPopulateModifiedAtColumnsAsync(effectiveSeed);
 
                 Console.WriteLine("Adding and populating CreatedAt column on OrderDetails table...");
-                await OrderDetailsTable_AddAndPopulateCreatedAtColumns(effectiveSeed);
+                await OrderDetailsTable_AddAndPopulateCreatedAtColumnsAsync(effectiveSeed);
 
                 Console.WriteLine("Adding and populating ModifiedAt column on Products table...");
-                await ProductsTable_AddAndPopulateModifiedAtColumn(effectiveSeed);
+                await ProductsTable_AddAndPopulateModifiedAtColumnAsync(effectiveSeed);
             }
             catch (Exception ex)
             {
@@ -316,15 +316,15 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task BuildBaselines(string effectiveSeed = "")
+        public static async Task BuildBaselinesAsync(string effectiveSeed = "")
         {
             try
             {
                 Log.Information($"Baseline hashes for seed {effectiveSeed}");
-                await CustomersTable_AddAndPopulateCreadtedAtColumn(effectiveSeed);
-                await OrdersTable_AddAndPopulateModifiedAtColumns(effectiveSeed);
-                await OrderDetailsTable_AddAndPopulateCreatedAtColumns(effectiveSeed);
-                await ProductsTable_AddAndPopulateModifiedAtColumn(effectiveSeed);
+                await CustomersTable_AddAndPopulateCreadtedAtColumnAsync(effectiveSeed);
+                await OrdersTable_AddAndPopulateModifiedAtColumnsAsync(effectiveSeed);
+                await OrderDetailsTable_AddAndPopulateCreatedAtColumnsAsync(effectiveSeed);
+                await ProductsTable_AddAndPopulateModifiedAtColumnAsync(effectiveSeed);
             }
             catch (Exception ex)
             {
@@ -333,12 +333,12 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task CreateAndPopulateFlatValidationTable()
+        public static async Task CreateAndPopulateFlatValidationTableAsync()
         {
             try
             {
                 Console.WriteLine("Creating and loading Flat Validation table ...");
-                await CreateFlatValidationTable();
+                await CreateFlatValidationTableAsync();
             }
             catch (Exception ex)
             {
@@ -347,13 +347,13 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task<BaselineHashes> BuildAndHash(int seed)
+        public static async Task<BaselineHashes> BuildAndHashAsync(int seed)
         {
             try
             {
                 //await BuildBaselines(seed.ToString());   // replace with however you invoke the Generator
 
-                await InsertColumnsIntoTables(seed.ToString());
+                await InsertColumnsIntoTablesAsync(seed.ToString());
 
                 using var conn = new SqlConnection(_conn.Source);
                 BaselineHashes baselineHashes = conn.QuerySingle<BaselineHashes>(HashSql);
@@ -385,7 +385,7 @@ namespace SalesDW.Generator
         /// <remarks>Intended for integration testing and data auditing scenarios using dynamically
         /// provisioned PostgreSQL containers.</remarks>
         /// <returns>A task representing the asynchronous operation.</returns>
-        public static async Task SpinUpPostgreSQL()
+        public static async Task SpinUpPostgreSQLAsync()
         {
             Console.WriteLine("🚀 Spinning up PostgreSQL container dynamically via Docker...");
 
@@ -479,7 +479,7 @@ namespace SalesDW.Generator
 
         /************************************************************************************/
 
-        public static async Task CustomersTable_AddAndPopulateCreadtedAtColumn(string effectiveSeed = "")
+        public static async Task CustomersTable_AddAndPopulateCreadtedAtColumnAsync(string effectiveSeed = "")
         {
             const string Baseline = "dbo.Customers_Baseline";
             if (string.IsNullOrWhiteSpace(effectiveSeed))
@@ -489,7 +489,7 @@ namespace SalesDW.Generator
 
             try
             {
-                var steps = new[]
+                var steps = new List<SqlStep>()
                 {
                     SqlServerDdl.DropTableIfExists(Baseline),
                     SqlServerDdl.CopyTable("dbo.Customers", Baseline, ifExists: IfTableExists.Drop),
@@ -523,7 +523,7 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task OrdersTable_AddAndPopulateModifiedAtColumns(string effectiveSeed = "")
+        public static async Task OrdersTable_AddAndPopulateModifiedAtColumnsAsync(string effectiveSeed = "")
         {
             const string Baseline = "dbo.Orders_Baseline";
             if (string.IsNullOrWhiteSpace(effectiveSeed))
@@ -533,7 +533,7 @@ namespace SalesDW.Generator
 
             try
             {
-                var steps = new[]
+                var steps = new List<SqlStep>()
                 {
                     SqlServerDdl.DropTableIfExists(Baseline),
                     SqlServerDdl.CopyTable("dbo.Orders", Baseline, ifExists: IfTableExists.Drop),
@@ -555,7 +555,7 @@ namespace SalesDW.Generator
                 foreach (var r in results)
                     Console.WriteLine($"{r.Description}: {r.RowsAffected}");
 
-                steps = new[]
+                steps = new List<SqlStep>()
                 {
                     SqlServerDdl.AddColumn(Baseline, "ModifiedAt", "datetime2(3)",
                                            notNull: true, defaultSql: "SYSUTCDATETIME()"),
@@ -585,7 +585,7 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task OrderDetailsTable_AddAndPopulateCreatedAtColumns(string effectiveSeed = "")
+        public static async Task OrderDetailsTable_AddAndPopulateCreatedAtColumnsAsync(string effectiveSeed = "")
         {
             const string Baseline = "dbo.OrderDetails_Baseline";
             if (string.IsNullOrWhiteSpace(effectiveSeed))
@@ -595,7 +595,7 @@ namespace SalesDW.Generator
 
             try
             {
-                var steps = new[]
+                var steps = new List<SqlStep>()
                 {
                     SqlServerDdl.DropTableIfExists(Baseline),
                     SqlServerDdl.CopyTable("dbo.OrderDetails", Baseline, ifExists: IfTableExists.Drop),
@@ -626,7 +626,7 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task ProductsTable_AddAndPopulateModifiedAtColumn(string effectiveSeed = "")
+        public static async Task ProductsTable_AddAndPopulateModifiedAtColumnAsync(string effectiveSeed = "")
         {
             const string Baseline = "dbo.Products_Baseline";
             if (string.IsNullOrWhiteSpace(effectiveSeed))
@@ -636,20 +636,20 @@ namespace SalesDW.Generator
 
             try
             {
-                var steps = new[]
+                var steps = new List<SqlStep>()
                 {
-                SqlServerDdl.DropTableIfExists(Baseline),
-                SqlServerDdl.CopyTable("dbo.Products", Baseline, ifExists: IfTableExists.Drop),
-                SqlServerDdl.AddColumn(Baseline, "ModifiedAt", "datetime2(3)",
-                                       notNull: true, defaultSql: "SYSUTCDATETIME()"),
-                BackfillTable(table: Baseline,
-                    column: "ModifiedAt",
-                    maxSecondsBefore: 365 * 86400,
-                    fallbackDate: new DateTime(1996, 7, 4),
-                    template: Set_Products_ModifiedAt_Template,
-                    effectiveSeed,
-                    "N'Products_Baseline.ModifiedAt'")
-            };
+                    SqlServerDdl.DropTableIfExists(Baseline),
+                    SqlServerDdl.CopyTable("dbo.Products", Baseline, ifExists: IfTableExists.Drop),
+                    SqlServerDdl.AddColumn(Baseline, "ModifiedAt", "datetime2(3)",
+                                           notNull: true, defaultSql: "SYSUTCDATETIME()"),
+                    BackfillTable(table: Baseline,
+                        column: "ModifiedAt",
+                        maxSecondsBefore: 365 * 86400,
+                        fallbackDate: new DateTime(1996, 7, 4),
+                        template: Set_Products_ModifiedAt_Template,
+                        effectiveSeed,
+                        "N'Products_Baseline.ModifiedAt'")
+                };
 
                 var results = await DbExecutor.ExecuteStepsAsync(
                     () => new SqlConnection(_conn.Source), steps);
@@ -665,16 +665,16 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task CreateFlatValidationTable()
+        public static async Task CreateFlatValidationTableAsync()
         {
-            await CreateFactOrderLineTable();
+            await CreateFactOrderLineTableAsync();
 
-            await CreateFactOrderLineStagingTable();
+            await CreateFactOrderLineStagingTableAsync();
 
-            await LoadFactOrderLineFromStagingTable();
+            await LoadFactOrderLineFromStagingTableAsync();
         }
 
-        public static async Task DropTable_DeleteTableIfExists(string tableName)
+        public static async Task DropTable_DeleteTableIfExistsAsync(string tableName)
         {
             try
             {
@@ -703,7 +703,7 @@ namespace SalesDW.Generator
 
         /************************************************************************************/
 
-        public static async Task DataCreation_GrainCheck_Verification()
+        public static async Task DataCreation_GrainCheck_VerificationAsync()
         {
             try
             {
@@ -729,7 +729,7 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task DataCreation_LookupDefaults_Verification()
+        public static async Task DataCreation_LookupDefaults_VerificationAsync()
         {
             try
             {
@@ -757,7 +757,7 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task DataCreation_BusinessRules_Verification()
+        public static async Task DataCreation_BusinessRules_VerificationAsync()
         {
             try
             {
@@ -796,6 +796,77 @@ namespace SalesDW.Generator
                 Log.Error(ex, "Error during Business Rules verification: {Message}", ex.Message);
                 throw;
             }
+        }
+
+        /************************************************************************************/
+
+        public static async Task<List<CompositeKey>> GetCompositeKeys_FromFactOrderLineAsync()
+        {
+            try
+            {
+                //// var steps = new[]
+                ////{
+                ////     new SqlStep("Script for Composite Keys from FactOrderLine", Get_CompositeKeys_Script)
+                //// };
+
+                //// var compositeKeys = await DbExecutor.ExecuteStepsAsync(
+                ////     () => new SqlConnection(_conn.Source), steps);
+
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var keyResult = await sqlExecutor.QueryAsync(
+                        new SqlStep("Script for Composite Keys from FactOrderLine", Get_CompositeKeys_Script),
+                        reader => new CompositeKey(
+                        OrderId: reader.GetInt32(reader.GetOrdinal("OrderID")),
+                        ProductId: reader.GetInt32(reader.GetOrdinal("ProductID"))
+                    ));
+
+                List<CompositeKey> compositeKeyList = keyResult.Rows.ToList();
+
+
+
+                int commandTimeoutSeconds = 120;
+                CancellationToken ct = default;
+
+                var rows = await SQLDataQueries.QueryRowsAsync(
+                    () => new SqlConnection(_conn.Source),
+                    new SqlStep("Script for Composite Keys from FactOrderLine", Get_CompositeKeys_Script),
+                    commandTimeoutSeconds,
+                    ct);
+
+                var compositeKeys1 = rows
+                    .Select(r => new CompositeKey(
+                        Convert.ToInt32(r["OrderId"]),
+                        Convert.ToInt32(r["ProductId"])
+                    ))
+                    .ToList();
+
+                ////var compositeKeys = await SQLDataQueries.QueryMultipleRowsAsync(() => new SqlConnection(_conn.Target), new SqlStep("Composite Keys", @"
+                ////            SELECT OrderID, ProductID
+                ////            FROM dbo.FactOrderLine;"));
+                //var compositeKeyList = new List<string>();
+                ////foreach (var row in compositeKeys)
+                ////{
+                ////    var temp = row.ToString();
+                ////    ////int orderId = row.Get<string>("OrderID");
+                ////    ////int productId = row.Get<int>("ProductID");
+                ////    compositeKeyList.Add(row.ToString());  // new CompositeKey(orderId, productId));
+                ////    //Log.Information("Composite Key - OrderID: {OrderID}, ProductID: {ProductID}", orderId, productId);
+                ////}
+
+                return compositeKeyList;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving composite keys from FactOrderLine: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task CopyTable_InjectDefectsAsync(string sourceTable, string targetTable)
+        {
+
+
         }
     }
 }

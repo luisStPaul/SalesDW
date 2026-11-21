@@ -1,0 +1,4 @@
+﻿namespace SalesDW.Generator.DefectInjection
+{
+
+}

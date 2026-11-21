@@ -1,23 +1,81 @@
-﻿namespace DataValidation.Core.Data
+﻿using System.Data;
+using System.Data.Common;
+using static DataValidation.Core.Data.SqlModels;
+
+namespace DataValidation.Core.Data
 {
     public class SqlExecutor
     {
-        /// <summary>
-        /// Represents a SQL operation and its optional parameter values.
-        /// </summary>
-        /// <param name="Description">A human-readable description of the SQL operation.</param>
-        /// <param name="Sql">The SQL statement to execute.</param>
-        /// <param name="Parameters">The optional parameter values used by the SQL statement.</param>
-        public sealed record SqlStep(
-           string Description,
-           string Sql,
-           IReadOnlyDictionary<string, object?>? Parameters = null);
+        private readonly Func<DbConnection> _connectionFactory;
 
-        /// <summary>
-        /// Represents the result of executing a SQL step.
-        /// </summary>
-        /// <param name="Description">A human-readable description of the executed SQL operation.</param>
-        /// <param name="RowsAffected">The number of rows affected by the SQL operation.</param>
-        public sealed record StepResult(string Description, int RowsAffected);
+        public SqlExecutor(Func<DbConnection> connectionFactory)
+        {
+            _connectionFactory = connectionFactory;
+        }
+
+        // Existing command execution (INSERT, UPDATE, DELETE)
+        public async Task<StepResult> ExecuteAsync(SqlStep step, CancellationToken ct = default)
+        {
+            await using var conn = _connectionFactory();
+            if (conn.State != ConnectionState.Open)
+                await conn.OpenAsync(ct);
+
+            await using var cmd = CreateCommand(conn, step);
+            int affected = await cmd.ExecuteNonQueryAsync(ct);
+
+            return new StepResult(step.Description, affected);
+        }
+
+        // New query execution (SELECT) returning typed rows
+        public async Task<QueryResult<T>> QueryAsync<T>(
+            SqlStep step,
+            Func<DbDataReader, T> map,
+            CancellationToken ct = default)
+        {
+            await using var conn = _connectionFactory();
+            if (conn.State != ConnectionState.Open)
+                await conn.OpenAsync(ct);
+
+            await using var cmd = CreateCommand(conn, step);
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+
+            var results = new List<T>();
+            while (await reader.ReadAsync(ct))
+            {
+                results.Add(map(reader));
+            }
+
+            return new QueryResult<T>(step.Description, results);
+        }
+
+        // Optional: Fetch a single row (useful for reading "OriginalValue" before mutating)
+        public async Task<T?> QuerySingleOrDefaultAsync<T>(
+            SqlStep step,
+            Func<DbDataReader, T> map,
+            CancellationToken ct = default)
+        {
+            var result = await QueryAsync(step, map, ct);
+            return result.Rows.FirstOrDefault();
+        }
+
+        private static DbCommand CreateCommand(DbConnection conn, SqlStep step)
+        {
+            var cmd = conn.CreateCommand();
+            cmd.CommandText = step.Sql;
+
+            if (step.Parameters is not null)
+            {
+                foreach (var (key, value) in step.Parameters)
+                {
+                    var param = cmd.CreateParameter();
+                    param.ParameterName = key.StartsWith('@') ? key : $"@{key}";
+                    param.Value = value ?? DBNull.Value;
+                    cmd.Parameters.Add(param);
+                }
+            }
+
+            return cmd;
+        }
     }
 }
+

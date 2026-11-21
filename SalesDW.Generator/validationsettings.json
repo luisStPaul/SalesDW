@@ -197,6 +197,24 @@
       "LogTable": "dbo.ValidationLog",
       "OutputFolder": "TestResults",
       "FailOnAnyFailure": true
+    },
+    // ---------------------------------------------------------------
+    // DEFECT INJECTION: global settings for defect injection (per-table settings override these)
+    // ---------------------------------------------------------------
+    "DefectSpecifications": {
+      "Enabled": true,
+      "DefectSpecs": [
+        {
+          "Type": "MissingRows",
+          "Column": null,
+          "Count": 5
+        },
+        {
+          "Type": "DuplicateRows",
+          "Column": null,
+          "Count": 2
+        }
+      ]
     }
   }
 }

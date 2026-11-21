@@ -1,4 +1,4 @@
-﻿using static DataValidation.Core.Data.SqlExecutor;
+﻿using static DataValidation.Core.Data.SqlModels;
 
 namespace SalesDW.Generator
 {
@@ -225,6 +225,23 @@ namespace SalesDW.Generator
                 throw new ArgumentException(
                     $"Template expects more identifiers than the {quoted.Length} supplied " +
                     $"(table, column + {identifiers.Length} extra).", ex);
+            }
+        }
+
+        public static string BuildSql(string template, params string[] identifiers)
+        {
+            var quoted = identifiers
+                .Select(QuoteIdentifier)
+                .ToArray<object>();
+
+            try
+            {
+                return string.Format(template, quoted);
+            }
+            catch (FormatException ex)
+            {
+                throw new ArgumentException(
+                    $"Template expects more identifiers than the {quoted.Length} supplied.", ex);
             }
         }
     }

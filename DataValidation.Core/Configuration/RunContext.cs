@@ -5,9 +5,14 @@ namespace DataValidation.Core.Configuration
     public sealed class RunContext
     {
         public string RunId { get; }
+
         public string RunName { get; }
+
         public DateTime StartedAt { get; }   // UTC
+
         public string LogPath { get; }
+
+        public string DefectManifestPath { get; }
 
         private RunContext(string runName, string outputFolder)
         {
@@ -20,6 +25,7 @@ namespace DataValidation.Core.Configuration
 
             Directory.CreateDirectory(outputFolder);
             LogPath = Path.GetFullPath(Path.Combine(outputFolder, $"run_{RunId}.log"));
+            DefectManifestPath = Path.GetFullPath(Path.Combine(outputFolder, $"defects_{RunId}.json"));
         }
 
         public static RunContext Start(string runName, string outputFolder) =>

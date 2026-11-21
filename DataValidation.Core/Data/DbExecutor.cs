@@ -1,26 +1,31 @@
 ﻿using System.Data.Common;
-using static DataValidation.Core.Data.SqlExecutor;
+using static DataValidation.Core.Data.SqlModels;
 
 namespace DataValidation.Core.Data
 {
     public class DbExecutor
     {
-        /// <summary>
-        /// Executes a SQL step asynchronously using a provided database connection factory.
-        /// </summary>
-        /// <param name="connectionFactory">A function that creates and returns a new database connection.</param>
-        /// <param name="step">The SQL step to execute.</param>
-        /// <param name="commandTimeoutSeconds">The command timeout in seconds. Defaults to 120 seconds.</param>
-        /// <param name="ct">A cancellation token to observe while waiting for the task to complete.</param>
-        /// <returns>A task representing the asynchronous operation, containing the number of rows affected.</returns>
         public static async Task<int> ExecuteAsync(
-        Func<DbConnection> connectionFactory, SqlStep step,
-        int commandTimeoutSeconds = 120, CancellationToken ct = default)
+            DbConnection connection,
+            DbTransaction? transaction,
+            SqlStep step,
+            int commandTimeoutSeconds = 120,
+            CancellationToken ct = default)
+        {
+            await using var command = CreateCommand(connection, transaction, step, commandTimeoutSeconds);
+            return await command.ExecuteNonQueryAsync(ct);
+        }
+
+        public static async Task<int> ExecuteAsync(
+            Func<DbConnection> connectionFactory,
+            SqlStep step,
+            int commandTimeoutSeconds = 120,
+            CancellationToken ct = default)
         {
             await using var connection = connectionFactory();
             await connection.OpenAsync(ct);
-            await using var command = CreateCommand(connection, null, step, commandTimeoutSeconds);
-            return await command.ExecuteNonQueryAsync(ct);
+
+            return await ExecuteAsync(connection, null, step, commandTimeoutSeconds, ct);
         }
 
         /// <summary>
@@ -33,8 +38,10 @@ namespace DataValidation.Core.Data
         /// <returns>A read-only list of results for each executed step.</returns>
         /// <exception cref="InvalidOperationException">Thrown when a step fails during execution.</exception>
         public static async Task<IReadOnlyList<StepResult>> ExecuteStepsAsync(
-        Func<DbConnection> connectionFactory, IEnumerable<SqlStep> steps,
-        int commandTimeoutSeconds = 120, CancellationToken ct = default)
+        Func<DbConnection> connectionFactory,
+        IList<SqlStep> steps,
+        int commandTimeoutSeconds = 120,
+        CancellationToken ct = default)
         {
             var results = new List<StepResult>();
             await using var connection = connectionFactory();
@@ -71,7 +78,10 @@ namespace DataValidation.Core.Data
         /// <param name="timeoutSeconds">The command timeout in seconds.</param>
         /// <returns>A configured DbCommand instance.</returns>
         public static DbCommand CreateCommand(
-            DbConnection connection, DbTransaction? tx, SqlStep step, int timeoutSeconds)
+            DbConnection connection,
+            DbTransaction? tx,
+            SqlStep step,
+            int timeoutSeconds)
         {
             var command = connection.CreateCommand();
             command.CommandText = step.Sql;

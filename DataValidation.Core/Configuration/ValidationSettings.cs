@@ -11,6 +11,7 @@
 
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
+using System.Text.Json;
 
 namespace DataValidation.Core.Configuration
 {
@@ -53,6 +54,8 @@ namespace DataValidation.Core.Configuration
                            ?? throw new InvalidOperationException(
                                   $"Section '{RootSection}' is missing from validationsettings.json.");
 
+            var temp = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
+
             var errors = settings.Validate();
             if (errors.Count > 0)
                 throw new InvalidOperationException(
@@ -83,9 +86,15 @@ namespace DataValidation.Core.Configuration
         public IncrementalLoadSettings IncrementalLoad { get; set; } = new();
         public ReportingSettings Reporting { get; set; } = new();
 
+        //public DefectInjectionSettings DefectSettings { get; set; } = new();
+
+        public DefectSpecifications DefectSpecifications { get; set; } = new();
+
         public List<string> Validate()
         {
             var errors = new List<string>();
+
+            var defectCount = DefectSpecifications.DefectSpecs.Count;
 
             // Verify that the Results database is never the same as the Source or Target:
             var resultsDb = new SqlConnectionStringBuilder(Connections.Results).InitialCatalog;
@@ -318,6 +327,49 @@ namespace DataValidation.Core.Configuration
         public IntRange? ShiftSeconds { get; set; }      // TimestampShifts
     }
 
+    public sealed class DefectSpecification
+    {
+        public string? Type { get; set; }
+
+        public string? Column { get; set; }               // affected column (if applicable)
+
+        public int Count { get; set; } = 0;            // exact rows (wins over Percent)
+    }
+
+    public sealed class DefectSpecifications
+    {
+        public bool Enabled { get; set; }
+
+        public List<DefectSpecification> DefectSpecs { get; set; } = new();
+
+    }
+
+    public sealed class DefectManifestEntry
+    {
+        public DefectType Type { get; set; }
+        public CompositeKey Key { get; set; } = default!;
+        public string? AffectedColumn { get; set; }
+        public string? OriginalValue { get; set; }
+        public string? CorruptedValue { get; set; }
+    }
+
+    public enum DefectType
+    {
+        MissingRows,
+        DuplicateRows,
+        ExtraRows,
+        NumericDrift,
+        Rounding,
+        Truncation,
+        StringFormat,
+        DateShift, ColumnSwap,
+        UnexpectedNull,
+        DefaultSubstitution,
+        OrphanedChild,
+        WrongLookup,
+        RuleViolation
+    }
+
     public sealed class IntRange
     {
         public int Min { get; set; }
@@ -354,52 +406,68 @@ namespace DataValidation.Core.Configuration
         public bool FailOnAnyFailure { get; set; } = true;
     }
 
-    ////// =====================================================================
-    ////// RANDOMNESS - one switch for C# and SQL
-    ////// =====================================================================
-    ////public sealed class RandomSource
+    public sealed class DefectInjectionSettings
+    {
+        public bool Enabled { get; init; }
+
+        ////public int? Seed { get; init; }
+
+        public List<DefectSpec> DefectSpecifications { get; init; } = new();
+    }
+
+
+    ////public sealed class DefectInjection
     ////{
-    ////    private readonly RunSettings _run;
-    ////    public RandomSource(RunSettings run) => _run = run;
+    ////    public bool Enabled { get; set; }
 
-    ////    /// <summary>C#-side random generator (seeded when Deterministic).</summary>
-    ////    public Random CreateRandom() =>
-    ////        _run.RandomMode == RandomMode.Deterministic ? new Random(_run.Seed) : new Random();
-
-    ////    /// <summary>
-    ////    /// SQL expression returning a non-negative BIGINT "random" number per row.
-    ////    ///   Deterministic: same value for the same key + salt + seed on every run.
-    ////    ///   Random:        NEWID-based, different every run.
-    ////    /// keyExpression comes from your code (e.g. "b.OrderID"), never from user input.
-    ////    /// salt distinguishes uses, so CreatedAt and ModifiedAt don't get the same number.
-    ////    /// </summary>
-    ////    public string SqlRandom(string keyExpression, string salt) =>
-    ////        _run.RandomMode == RandomMode.Deterministic
-    ////            ? $"ABS(CAST(CHECKSUM({_run.Seed}, N'{salt.Replace("'", "''")}', {keyExpression}) AS BIGINT))"
-    ////            : "ABS(CAST(CHECKSUM(NEWID()) AS BIGINT))";
+    ////    public List<> Defects { get; set; } = new();
     ////}
-
-    // =====================================================================
-    // USAGE EXAMPLE (NUnit): load once for the whole test run
-    // =====================================================================
-    // [SetUpFixture]
-    // public class GlobalSetup
-    // {
-    //     public static ValidationSettings Settings { get; private set; } = null!;
-    //     public static RandomSource Random { get; private set; } = null!;
-    //
-    //     [OneTimeSetUp]
-    //     public void LoadSettings()
-    //     {
-    //         Settings = SettingsLoader.Load();          // throws with a list of every config error
-    //         Random   = new RandomSource(Settings.Run);
-    //         TestContext.Progress.WriteLine(
-    //             $"Run '{Settings.Run.RunName}', mode {Settings.Run.RandomMode}, seed {Settings.Run.Seed}");
-    //     }
-    // }
-    //
-    // Then, in BackfillCreatedAt:
-    //   var rnd = GlobalSetup.Random.SqlRandom("b.CustomerID", "CreatedAt");
-    //   ... DATEADD(SECOND, -(1 + {rnd} % @maxSeconds), ...)
-
 }
+
+////// =====================================================================
+////// RANDOMNESS - one switch for C# and SQL
+////// =====================================================================
+////public sealed class RandomSource
+////{
+////    private readonly RunSettings _run;
+////    public RandomSource(RunSettings run) => _run = run;
+
+////    /// <summary>C#-side random generator (seeded when Deterministic).</summary>
+////    public Random CreateRandom() =>
+////        _run.RandomMode == RandomMode.Deterministic ? new Random(_run.Seed) : new Random();
+
+////    /// <summary>
+////    /// SQL expression returning a non-negative BIGINT "random" number per row.
+////    ///   Deterministic: same value for the same key + salt + seed on every run.
+////    ///   Random:        NEWID-based, different every run.
+////    /// keyExpression comes from your code (e.g. "b.OrderID"), never from user input.
+////    /// salt distinguishes uses, so CreatedAt and ModifiedAt don't get the same number.
+////    /// </summary>
+////    public string SqlRandom(string keyExpression, string salt) =>
+////        _run.RandomMode == RandomMode.Deterministic
+////            ? $"ABS(CAST(CHECKSUM({_run.Seed}, N'{salt.Replace("'", "''")}', {keyExpression}) AS BIGINT))"
+////            : "ABS(CAST(CHECKSUM(NEWID()) AS BIGINT))";
+////}
+
+// =====================================================================
+// USAGE EXAMPLE (NUnit): load once for the whole test run
+// =====================================================================
+// [SetUpFixture]
+// public class GlobalSetup
+// {
+//     public static ValidationSettings Settings { get; private set; } = null!;
+//     public static RandomSource Random { get; private set; } = null!;
+//
+//     [OneTimeSetUp]
+//     public void LoadSettings()
+//     {
+//         Settings = SettingsLoader.Load();          // throws with a list of every config error
+//         Random   = new RandomSource(Settings.Run);
+//         TestContext.Progress.WriteLine(
+//             $"Run '{Settings.Run.RunName}', mode {Settings.Run.RandomMode}, seed {Settings.Run.Seed}");
+//     }
+// }
+//
+// Then, in BackfillCreatedAt:
+//   var rnd = GlobalSetup.Random.SqlRandom("b.CustomerID", "CreatedAt");
+//   ... DATEADD(SECOND, -(1 + {rnd} % @maxSeconds), ...)

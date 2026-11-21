@@ -21,7 +21,7 @@ namespace SalesDW.Generator
                     "{Timestamp:yyyy-MM-dd HH:mm:ss.fff} [{Level:u3}] {Message:lj}{NewLine}{Exception}")
                 .CreateLogger();
 
-            await Logger.Init(runId);
+            await Logger.InitAsync(runId);
 
             Log.Information("Run {RunId} started | mode {Mode} | seed {Seed}",
                 runId, settings.Run.RandomMode, settings.Run.Seed);

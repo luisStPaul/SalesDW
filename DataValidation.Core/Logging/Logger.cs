@@ -1,7 +1,7 @@
 ﻿using DataValidation.Core.Configuration;
 using DataValidation.Core.Data;
 using Microsoft.Data.SqlClient;
-using static DataValidation.Core.Data.SqlExecutor;
+using static DataValidation.Core.Data.SqlModels;
 
 namespace DataValidation.Core.Logging
 {
@@ -17,7 +17,7 @@ namespace DataValidation.Core.Logging
 
         public static bool IsInitialized => _runId is not null;
 
-        public static async Task Init(string runId)
+        public static async Task InitAsync(string runId)
         {
             var settings = SettingsLoader.Load();
             var connectionFactory = new SqlConnection(settings.Connections.Results);
@@ -47,7 +47,7 @@ namespace DataValidation.Core.Logging
                     }));
         }
 
-        public static async Task CloseRun(RunStatus finalStatus)
+        public static async Task CloseRunAsync(RunStatus finalStatus)
         {
             await DbExecutor.ExecuteAsync(
                 () => new SqlConnection(validationSettings.Connections.Results),
