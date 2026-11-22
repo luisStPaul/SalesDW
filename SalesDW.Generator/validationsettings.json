@@ -207,12 +207,72 @@
         {
           "Type": "MissingRows",
           "Column": null,
-          "Count": 5
+          "Count": 8
         },
         {
           "Type": "DuplicateRows",
           "Column": null,
+          "Count": 10
+        },
+        {
+          "Type": "ExtraRows",
+          "Column": null,
+          "Count": 6
+        },
+        {
+          "Type": "NumericDrift",
+          "Column": "NetAmount",
+          "Count": 4
+        },
+        {
+          "Type": "Rounding",
+          "Column": "UnitPrice",
+          "Count": 7
+        },
+        {
+          "Type": "Truncation",
+          "Column": "ProductName",
+          "Count": 3
+        },
+        {
+          "Type": "StringFormat",
+          "Column": "CustomerName",
+          "Count": 8
+        },
+        {
+          "Type": "DateShift",
+          "Column": "OrderDate",
+          "Count": 6
+        },
+        {
+          "Type": "ColumnSwap",
+          "Column": "OrderModifiedAt",
+          "Count": 9
+        },
+        {
+          "Type": "UnexpectedNull",
+          "Column": "ProductName",
+          "Count": 1
+        },
+        {
+          "Type": "DefaultSubstitution",
+          "Column": "CustomerName",
+          "Count": 4
+        },
+        {
+          "Type": "OrphanedChild",
+          "Column": "EmployeeName",
+          "Count": 7
+        },
+        {
+          "Type": "WrongLookup",
+          "Column": "CustomerName",
           "Count": 2
+        },
+        {
+          "Type": "RuleViolation",
+          "Column": "Quantity",
+          "Count": 5
         }
       ]
     }

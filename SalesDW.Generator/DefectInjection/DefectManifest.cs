@@ -27,5 +27,14 @@ namespace SalesDW.Generator.DefectInjection
         public string? AffectedColumn { get; set; }
         public string? OriginalValue { get; set; }
         public string? CorruptedValue { get; set; }
+
+        public DefectManifestEntry(DefectType type, CompositeKey key)
+        {
+            Type = type;
+            Key = key;
+        }
+
+        public DefectManifestEntry()
+        { }
     }
 }

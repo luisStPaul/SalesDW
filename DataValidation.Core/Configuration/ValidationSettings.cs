@@ -193,15 +193,17 @@ namespace DataValidation.Core.Configuration
 
     public sealed class RunSettings
     {
-        public string RunName { get; set; } = "default";
-        public RandomMode RandomMode { get; set; } = RandomMode.Deterministic;
-        public int Seed { get; set; } = 12345;
-        public bool DryRun { get; set; }
-        public List<string> AllowedDatabases { get; set; } = new();
-
-        /*------------------------------------------------------*/
-
         private int? _effectiveSeed;
+
+        public string RunName { get; set; } = "default";
+
+        public RandomMode RandomMode { get; set; } = RandomMode.Deterministic;
+
+        public int Seed { get; set; } = 12345;
+
+        public bool DryRun { get; set; }
+
+        public List<string> AllowedDatabases { get; set; } = new();
 
         // The seed this run actually uses. Resolved on first access, then fixed for the run.
         public int EffectiveSeed => _effectiveSeed ??= RandomMode switch
@@ -414,14 +416,6 @@ namespace DataValidation.Core.Configuration
 
         public List<DefectSpec> DefectSpecifications { get; init; } = new();
     }
-
-
-    ////public sealed class DefectInjection
-    ////{
-    ////    public bool Enabled { get; set; }
-
-    ////    public List<> Defects { get; set; } = new();
-    ////}
 }
 
 ////// =====================================================================

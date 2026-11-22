@@ -20,11 +20,11 @@ namespace SalesDW.Generator
             var connString = settings.Connections;
             var defectInjectionSettings = settings.DefectSpecifications;
             var runId = await InitializeLoggingAsync();
+            var DefectLog = Log.ForContext("DefectSpec", true);
             Log.Information("RandomMode: {Mode} - Seed: {Seed}", settings.Run.RandomMode, settings.Run.EffectiveSeed);
             DefectInjector defectInjector = new DefectInjector(settings.Run.EffectiveSeed, connString.Master, "[Northwind].[dbo].[FactOrderLine]");
             DefectManifest defectManifest = defectInjector.GetDefectManifest(defectInjectionSettings);
-            var temp = JsonSerializer.Serialize(defectManifest, new JsonSerializerOptions { WriteIndented = true });
-
+            DefectLog.Information("Defect Manifest: {DefectManifest}", JsonSerializer.Serialize(defectManifest, new JsonSerializerOptions { WriteIndented = true }));
 
             Console.WriteLine("Verify the QA Database and Tables exist. Otherwise, create them.");
             await CreateQADatabaseAndTableAsync();
@@ -48,7 +48,7 @@ namespace SalesDW.Generator
                 await DataCreation_GrainCheck_VerificationAsync();
                 await DataCreation_LookupDefaults_VerificationAsync();
 
-                defectManifest = await defectInjector.InjectDefectsAsync(
+                await defectInjector.InjectDefectsAsync(
                     compositeKeys,
                     defectManifest);
 
