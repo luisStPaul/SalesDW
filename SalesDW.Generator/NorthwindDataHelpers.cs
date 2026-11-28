@@ -183,7 +183,7 @@ namespace SalesDW.Generator
         /// </summary>
         /// <param name="name">The SQL identifier, optionally qualified with dot-separated segments.</param>
         /// <returns>The identifier with each segment delimited by square brackets.</returns>
-        private static string QuoteIdentifier(string name)
+        public static string QuoteIdentifier(string name)
         {
             if (int.TryParse(name, out int nameInt))
             {

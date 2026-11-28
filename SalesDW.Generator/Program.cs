@@ -3,6 +3,7 @@ using DataValidation.Core.Logging;
 using SalesDW.Generator.DefectInjection;
 using Serilog;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using static SalesDW.Generator.DataHelpers;
 using static SalesDW.Generator.SerilogLogging;
 
@@ -22,9 +23,10 @@ namespace SalesDW.Generator
             var runId = await InitializeLoggingAsync();
             var DefectLog = Log.ForContext("DefectSpec", true);
             Log.Information("RandomMode: {Mode} - Seed: {Seed}", settings.Run.RandomMode, settings.Run.EffectiveSeed);
-            DefectInjector defectInjector = new DefectInjector(settings.Run.EffectiveSeed, connString.Master, "[Northwind].[dbo].[FactOrderLine]");
-            DefectManifest defectManifest = defectInjector.GetDefectManifest(defectInjectionSettings);
-            DefectLog.Information("Defect Manifest: {DefectManifest}", JsonSerializer.Serialize(defectManifest, new JsonSerializerOptions { WriteIndented = true }));
+            var targetTable = settings.WarehouseOptions.TargetSchema + "." + settings.WarehouseOptions.FactTable;
+            DefectInjector defectInjector = new DefectInjector(settings.Run.EffectiveSeed, connString.Master, settings.WarehouseOptions.QualifiedTargetTable);
+            DefectLog.Information("Defect Injection Settings: {defectInjectionSettings}", JsonSerializer.Serialize(defectInjectionSettings,
+                new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() }, WriteIndented = true }));
 
             Console.WriteLine("Verify the QA Database and Tables exist. Otherwise, create them.");
             await CreateQADatabaseAndTableAsync();
@@ -48,10 +50,44 @@ namespace SalesDW.Generator
                 await DataCreation_GrainCheck_VerificationAsync();
                 await DataCreation_LookupDefaults_VerificationAsync();
 
-                await defectInjector.InjectDefectsAsync(
-                    compositeKeys,
-                    defectManifest);
+                ////await MissingRows_InSourceNotInTarget_VerificationAsync(expectedResults: 0);
+                ////await DuplicateRows_InTarget_VerificationAsync(expectedResults: 0);
+                ////await ExtraRows_InTarget_VerificationAsync(expectedResults: 0);
+                ////await RoundingErrors_InTarget_VerificationAsync(expectedResults: 0);
+                ////await NumericDrift_InTarget_VerificationAsync(0);
+                ////await Truncation_InTarget_VerificationAsync(0);
+                ////await StringFormat_InTarget_VerificationAsync(0);
+                ////await UnexpectedNull_InTarget_VerificationAsync(0);
+                ////await DefaultSubstitution_InTarget_VerificationAsync(0);
+                ////await WrongLookup_InTarget_VerificationAsync(0);
+                ////await OrphanedChild_InTarget_VerificationAsync(0);
+                ////await DateShift_InTarget_VerificationAsync(0);
+                ////await ColumnSwap_InTarget_VerificationAsync(0);
+                ////await RuleViolation_InTarget_VerificationAsync(0);
 
+                await Defects_InTarget_VerificationAsync();
+
+                var defectManifest = await defectInjector.InjectDefectsAsync(
+                    compositeKeys,
+                    defectInjectionSettings.DefectSpecs,
+                    settings.Run.EffectiveSeed);
+
+                ////await MissingRows_InSourceNotInTarget_VerificationAsync(defectManifest.DefectCount(DefectType.MissingRows));
+                ////await DuplicateRows_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.DuplicateRows));
+                ////await ExtraRows_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.ExtraRows));
+                ////await RoundingErrors_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.Rounding));
+                ////await NumericDrift_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.NumericDrift));
+                ////await Truncation_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.Truncation));
+                ////await StringFormat_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.StringFormat));
+                ////await UnexpectedNull_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.UnexpectedNull));
+                ////await DefaultSubstitution_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.DefaultSubstitution));
+                ////await WrongLookup_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.WrongLookup));
+                ////await OrphanedChild_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.OrphanedChild));
+                ////await DateShift_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.DateShift));
+                ////await ColumnSwap_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.ColumnSwap));
+                ////await RuleViolation_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.RuleViolation));
+
+                await Defects_InTarget_VerificationAsync(defectManifest);
 
                 finalStatus = RunStatus.Completed;
             }

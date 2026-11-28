@@ -1,4 +1,5 @@
-﻿using static DataValidation.Core.Data.SqlModels;
+﻿using static DataValidation.Core.Configuration.WarehouseOptions;
+using static DataValidation.Core.Data.SqlModels;
 using static SalesDW.Generator.SqlServerDdl;
 
 namespace SalesDW.Generator
@@ -71,11 +72,21 @@ namespace SalesDW.Generator
 
         public static readonly SqlStep[] factOrderLineSchema = new SqlStep[]
         {
-            ////SqlServerDdl.CreateTable("dbo.FactOrderLine", FactOrderLineColumns,
-            ////primaryKey: new[] { "OrderID", "ProductID" }, ifExists: IfTableExists.Skip)
             SqlServerDdl.CreateTable("dbo.FactOrderLine", FactOrderLineColumns,
             primaryKey: null, ifExists: IfTableExists.Skip)
         };
+
+        public static SqlStep[] GetFactOrderLineTableSchema(string qualifiedName)
+        {
+            string schema = GetSchema(qualifiedName);
+
+            return new SqlStep[]
+            {
+                SqlServerDdl.EnsureSchema(schema),
+
+                SqlServerDdl.CreateTable(qualifiedName, FactOrderLineColumns, primaryKey: null, ifExists: IfTableExists.Skip)
+            };
+        }
 
         /// <summary>
         /// Terminates active connections to the specified database, restores multi-user mode,
@@ -256,7 +267,7 @@ namespace SalesDW.Generator
             LEFT JOIN Northwind.dbo.Employees  e   ON e.EmployeeID   = o.EmployeeID
             LEFT JOIN Northwind.dbo.Shippers   s   ON s.ShipperID    = o.ShipVia;";
 
-        public const string Load_FactOrderLine_From_Staging_Script = @"
+        public const string Load_FactOrderLine_From_Staging_Script2 = @"
             DECLARE @LoadBatchId INT = 1;
 
             INSERT INTO dbo.FactOrderLine (
@@ -277,10 +288,56 @@ namespace SalesDW.Generator
                 @LoadBatchId
             FROM dbo.vw_Map_FactOrderLine;";
 
-        public const string Get_CompositeKeys_Script = @"
-            SELECT OrderID, ProductID
-            FROM dbo.FactOrderLine
-            ORDER BY OrderID, ProductID;";
+        public static string Load_FactOrderLine_From_Staging_Script(string destinationTable)
+        {
+            return $@"
+            DECLARE @LoadBatchId INT = 1;
+
+            INSERT INTO {destinationTable} (
+                OrderID, ProductID, CustomerID, CustomerName, CustomerCountry,
+                ProductName, CategoryName, EmployeeName, ShipperName,
+                OrderDate, OrderDateKey, RequiredDate, ShippedDate, ShipStatus, DaysToShip,
+                Quantity, UnitPrice, ListPrice, DiscountPct, GrossAmount, NetAmount,
+                OrderCreatedAt, OrderModifiedAt, LineCreatedAt, CustomerCreatedAt,
+                ProductModifiedAt, SourceLastModifiedAt,
+                LoadBatchId)                                   -- LoadedAt comes from the DEFAULT
+            SELECT
+                OrderID, ProductID, CustomerID, CustomerName, CustomerCountry,
+                ProductName, CategoryName, EmployeeName, ShipperName,
+                OrderDate, OrderDateKey, RequiredDate, ShippedDate, ShipStatus, DaysToShip,
+                Quantity, UnitPrice, ListPrice, DiscountPct, GrossAmount, NetAmount,
+                OrderCreatedAt, OrderModifiedAt, LineCreatedAt, CustomerCreatedAt,
+                ProductModifiedAt, SourceLastModifiedAt,
+                @LoadBatchId
+            FROM dbo.vw_Map_FactOrderLine;";
+        }
+
+        public static string GrainCheck_Script(string table)
+        {
+            return $@"
+            SELECT (SELECT COUNT(*) FROM dbo.OrderDetails_Baseline) AS SourceLines,
+            (SELECT COUNT(*) FROM {table})         AS TargetRows,
+            (SELECT COUNT(*) FROM (SELECT OrderID, ProductID FROM {table}
+            GROUP BY OrderID, ProductID HAVING COUNT(*) > 1) d) AS DuplicateKeys;";
+        }
+
+        public static string LookupDefaults_Script(string table)
+        {
+            return $@"
+            SELECT SUM(CASE WHEN CustomerName = N'UNKNOWN'       THEN 1 ELSE 0 END) AS UnknownCustomers,
+                    SUM(CASE WHEN CategoryName = N'UNCATEGORIZED' THEN 1 ELSE 0 END) AS Uncategorized,
+                    SUM(CASE WHEN EmployeeName = N'UNASSIGNED'    THEN 1 ELSE 0 END) AS Unassigned,
+                    SUM(CASE WHEN ShipperName  = N'UNKNOWN'       THEN 1 ELSE 0 END) AS UnknownShippers
+            FROM {table};";
+        }
+
+        public static string Get_CompositeKeys_Script(string table)
+        {
+            return $@"
+                SELECT OrderID, ProductID
+                FROM {table}
+                ORDER BY OrderID, ProductID;";
+        }
 
         public const string HashSql = """
             SELECT
@@ -289,5 +346,7 @@ namespace SalesDW.Generator
               (SELECT CHECKSUM_AGG(CHECKSUM(*)) FROM dbo.Orders_Baseline)       AS Orders,
               (SELECT CHECKSUM_AGG(CHECKSUM(*)) FROM dbo.Products_Baseline)     AS Products
             """;
+
+
     }
 }

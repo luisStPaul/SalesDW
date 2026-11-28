@@ -18,5 +18,19 @@
                 (list[i], list[j]) = (list[j], list[i]);
             }
         }
+
+        public static bool ListsEqual<T>(IReadOnlyList<T> expected, IReadOnlyList<T> actual, Func<T, T, bool> equals)
+        {
+            if (expected.Count != actual.Count) return false;
+
+            var unmatched = actual.ToList();
+            foreach (var item in expected)
+            {
+                int index = unmatched.FindIndex(a => equals(item, a));
+                if (index < 0) return false;
+                unmatched.RemoveAt(index);   // each actual item can match only once
+            }
+            return true;
+        }
     }
 }

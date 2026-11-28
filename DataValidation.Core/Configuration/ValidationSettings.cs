@@ -12,6 +12,7 @@
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace DataValidation.Core.Configuration
 {
@@ -78,17 +79,22 @@ namespace DataValidation.Core.Configuration
     public sealed class ValidationSettings
     {
         public RunSettings Run { get; set; } = new();
+
         public ConnectionSettings Connections { get; set; } = new();
+
         public BaselineSettings Baseline { get; set; } = new();
+
         public TimestampSettings Timestamps { get; set; } = new();
-        public List<TableSettings> Tables { get; set; } = new();
+
         public ComparisonSettings Comparison { get; set; } = new();
+
         public IncrementalLoadSettings IncrementalLoad { get; set; } = new();
+
         public ReportingSettings Reporting { get; set; } = new();
 
-        //public DefectInjectionSettings DefectSettings { get; set; } = new();
-
         public DefectSpecifications DefectSpecifications { get; set; } = new();
+
+        public WarehouseOptions WarehouseOptions { get; set; } = new();
 
         public List<string> Validate()
         {
@@ -122,37 +128,6 @@ namespace DataValidation.Core.Configuration
             Timestamps.CreatedAt.WebDelaySeconds.Validate("Timestamps.CreatedAt.WebDelaySeconds", errors);
             Timestamps.CreatedAt.ImportDelayHours.Validate("Timestamps.CreatedAt.ImportDelayHours", errors);
             Timestamps.ModifiedAt.AfterShippedHours.Validate("Timestamps.ModifiedAt.AfterShippedHours", errors);
-
-            // --- Tables and defects ---
-            if (Tables.Count == 0)
-                errors.Add("Tables must contain at least one table.");
-
-            foreach (var table in Tables)
-            {
-                var path = $"Tables[{table.Name}]";
-                if (string.IsNullOrWhiteSpace(table.Name))
-                    errors.Add("Every entry in Tables needs a Name.");
-                if (table.KeyColumns.Count == 0)
-                    errors.Add($"{path}.KeyColumns must list the grain (business key) columns.");
-
-                foreach (var (name, spec, needsColumns) in table.Defects.All())
-                {
-                    spec.Validate($"{path}.Defects.{name}", errors);
-                    if (!spec.Enabled) continue;
-
-                    if (needsColumns && spec.Columns.Count == 0)
-                        errors.Add($"{path}.Defects.{name} needs at least one entry in Columns.");
-                    if (name == nameof(TableDefects.NumericChanges) && spec.Delta is null or 0)
-                        errors.Add($"{path}.Defects.NumericChanges needs a non-zero Delta.");
-                    if (name == nameof(TableDefects.TimestampShifts))
-                    {
-                        if (spec.ShiftSeconds is null)
-                            errors.Add($"{path}.Defects.TimestampShifts needs ShiftSeconds.");
-                        else
-                            spec.ShiftSeconds.Validate($"{path}.Defects.TimestampShifts.ShiftSeconds", errors);
-                    }
-                }
-            }
 
             // --- Comparison ---
             if (Comparison.NumericTolerance < 0)
@@ -248,6 +223,49 @@ namespace DataValidation.Core.Configuration
         public ModifiedAtSettings ModifiedAt { get; set; } = new();
     }
 
+    public sealed class WarehouseOptions
+    {
+        private static readonly Regex ValidIdentifier = new(@"^[A-Za-z_][A-Za-z0-9_]*$");
+
+        private const string DataBaseName = "Northwind";
+
+        public string SourceSchema { get; set; } = "src";
+
+        public string TargetSchema { get; set; } = "tgt";
+
+        public string FactTable { get; set; } = "FactOrderLine";
+
+        public string SourceTable => DataBaseName + "." + SourceSchema + "." + FactTable;   // Northwind.src.FactOrderLine
+
+        public string TargetTable => DataBaseName + "." + TargetSchema + "." + FactTable;   // Northwind.tgt.FactOrderLine
+
+        public string QualifiedSourceTable => Qualify(SourceTable);   // [Northwind].[src].[FactOrderLine]
+
+        public string QualifiedTargetTable => Qualify(TargetTable);    // [Northwind].[tgt].[FactOrderLine]
+
+        public static string Qualify(string qualifiedName)
+        {
+            var parts = qualifiedName.Split('.')
+                                     .Select(p => p.Trim().Trim('[', ']'))
+                                     .ToArray();
+
+            if (parts.Length is < 1 or > 3 || parts.Any(p => !ValidIdentifier.IsMatch(p)))
+                throw new ArgumentException($"Invalid identifier: {qualifiedName}");
+
+            return string.Join(".", parts.Select(p => $"[{p}]"));
+        }
+
+
+        public static string GetSchema(string qualifiedName)
+        {
+            var parts = qualifiedName.Split('.');
+            if (parts.Length < 2)
+                throw new ArgumentException($"Not a schema-qualified name: {qualifiedName}");
+
+            return parts[^2].Trim('[', ']');   // [src].[FactOrderLine] -> "src"
+        }
+    }
+
     public sealed class CreatedAtSettings
     {
         public double WebOrderPercent { get; set; } = 85;
@@ -259,40 +277,6 @@ namespace DataValidation.Core.Configuration
     {
         public bool UnshippedEqualsCreatedAt { get; set; } = true;
         public IntRange AfterShippedHours { get; set; } = new() { Min = 0, Max = 48 };
-    }
-
-    public sealed class TableSettings
-    {
-        public string Name { get; set; } = "";
-        public List<string> KeyColumns { get; set; } = new();
-        public TableDefects Defects { get; set; } = new();
-    }
-
-    public sealed class TableDefects
-    {
-        public DefectSpec MissingRows { get; set; } = new();
-        public DefectSpec DuplicateRows { get; set; } = new();
-        public DefectSpec ExtraRows { get; set; } = new();
-        public DefectSpec NullValues { get; set; } = new();
-        public DefectSpec CaseChanges { get; set; } = new();
-        public DefectSpec WhitespaceChanges { get; set; } = new();
-        public DefectSpec NumericChanges { get; set; } = new();
-        public DefectSpec TimestampShifts { get; set; } = new();
-        public DefectSpec OrphanForeignKeys { get; set; } = new();
-
-        // (name, spec, requires Columns?)
-        public IEnumerable<(string Name, DefectSpec Spec, bool NeedsColumns)> All()
-        {
-            yield return (nameof(MissingRows), MissingRows, false);
-            yield return (nameof(DuplicateRows), DuplicateRows, false);
-            yield return (nameof(ExtraRows), ExtraRows, false);
-            yield return (nameof(NullValues), NullValues, true);
-            yield return (nameof(CaseChanges), CaseChanges, true);
-            yield return (nameof(WhitespaceChanges), WhitespaceChanges, true);
-            yield return (nameof(NumericChanges), NumericChanges, true);
-            yield return (nameof(TimestampShifts), TimestampShifts, true);
-            yield return (nameof(OrphanForeignKeys), OrphanForeignKeys, true);
-        }
     }
 
     /// <summary>"How many rows": exactly one of Count or Percent.</summary>
@@ -322,16 +306,9 @@ namespace DataValidation.Core.Configuration
         }
     }
 
-    public sealed class DefectSpec : AmountSpec
-    {
-        public List<string> Columns { get; set; } = new();
-        public decimal? Delta { get; set; }              // NumericChanges
-        public IntRange? ShiftSeconds { get; set; }      // TimestampShifts
-    }
-
     public sealed class DefectSpecification
     {
-        public string? Type { get; set; }
+        public string Type { get; set; } = "MissingRows";
 
         public string? Column { get; set; }               // affected column (if applicable)
 
@@ -344,15 +321,6 @@ namespace DataValidation.Core.Configuration
 
         public List<DefectSpecification> DefectSpecs { get; set; } = new();
 
-    }
-
-    public sealed class DefectManifestEntry
-    {
-        public DefectType Type { get; set; }
-        public CompositeKey Key { get; set; } = default!;
-        public string? AffectedColumn { get; set; }
-        public string? OriginalValue { get; set; }
-        public string? CorruptedValue { get; set; }
     }
 
     public enum DefectType
@@ -406,15 +374,6 @@ namespace DataValidation.Core.Configuration
         public string LogTable { get; set; } = "dbo.ValidationLog";
         public string OutputFolder { get; set; } = "TestResults";
         public bool FailOnAnyFailure { get; set; } = true;
-    }
-
-    public sealed class DefectInjectionSettings
-    {
-        public bool Enabled { get; init; }
-
-        ////public int? Seed { get; init; }
-
-        public List<DefectSpec> DefectSpecifications { get; init; } = new();
     }
 }
 

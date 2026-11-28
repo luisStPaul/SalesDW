@@ -168,6 +168,20 @@ namespace SalesDW.Generator
                 timeoutSeconds);
         }
 
+        public static SqlStep EnsureSchema(string schema) =>
+            new SqlStep(
+                $"Ensure schema [{schema}] exists",
+                EnsureSchemaSql,
+                new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["@Schema"] = schema });
+
+        public const string EnsureSchemaSql = """            
+              IF SCHEMA_ID(@Schema) IS NULL
+              BEGIN
+                  DECLARE @sql nvarchar(300) = N'CREATE SCHEMA ' + QUOTENAME(@Schema) + N';';
+                  EXEC sys.sp_executesql @sql;
+              END            
+            """;
+
         /************************* Database Management *********************************/
 
         /// <summary>

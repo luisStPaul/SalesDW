@@ -7,8 +7,10 @@ using Serilog;
 using System.Data.Common;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using static DataValidation.Core.Data.SqlModels;
 using static DataValidation.Core.Utilities.UtilityHelpers;
+using static SalesDW.Generator.DataHelpers;
 using static SalesDW.Generator.DefectInjection.SQLDefectInjectionScripts;
 using static SalesDW.Generator.NorthwindDataHelpers;
 
@@ -17,8 +19,11 @@ namespace SalesDW.Generator.DefectInjection
     public class DefectInjector
     {
         private readonly Random _rng;
+
         private readonly int _seed;
+
         private readonly string _tableName;
+
         private readonly string _connectionString;
 
         ILogger DefectLog = Log.ForContext("DefectSpec", true);
@@ -44,50 +49,18 @@ namespace SalesDW.Generator.DefectInjection
             Randomizer.Seed = new Random(_seed);
         }
 
-        /// <summary>
-        /// 
-        /// </summary>
-        /// <param name="defectSpecifications"></param>
-        /// <returns></returns>
-        /// <exception cref="InvalidOperationException"></exception>
-        public DefectManifest GetDefectManifest(DefectSpecifications defectSpecifications)
-        {
-            var defects = new List<DefectSpec>();
-            foreach (var spec in defectSpecifications.DefectSpecs)
-            {
-                if (!Enum.TryParse<DefectType>(spec.Type, out DefectType defectType))
-                    throw new InvalidOperationException($"Invalid defect type: {spec.Type}");
-                DefectManifestEntry defectManifestEntry = new DefectManifestEntry
-                {
-                    Type = defectType,
-                    AffectedColumn = spec.Column,
-                };
-                defects.Add(new DefectSpec
-                {
-                    defectManifestEntry = defectManifestEntry,
-                    Count = spec.Count
-                });
-            }
-            return new DefectManifest
-            {
-                Seed = _seed,
-                GeneratedAtUtc = DateTime.UtcNow,
-                DefectSpecs = defects
-            };
-        }
-
-        public async Task<List<DefectManifestEntry>> InjectDefectsAsync(
+        public async Task<DefectManifest> InjectDefectsAsync(
             List<CompositeKey> sortedCleanKeys,
-            DefectManifest defectManifest,
+            List<DefectSpecification> defectSpecs,
+            int effectiveSeed,
             CancellationToken ct = default)
         {
-            List<DefectManifestEntry> defectManifestEntries = new List<DefectManifestEntry>();
+            DefectManifest manifest = new DefectManifest { Seed = _seed };
 
             // 1. Copy and deterministically shuffle the pre-sorted keys (Fisher-Yates)
-            sortedCleanKeys.Shuffle(defectManifest.Seed);
+            sortedCleanKeys.Shuffle(effectiveSeed);
             var pool = sortedCleanKeys;
 
-            //var manifest = new DefectManifest { Seed = _seed };
             int cursor = 0;
 
             await using var conn = new SqlConnection(_connectionString);
@@ -99,28 +72,30 @@ namespace SalesDW.Generator.DefectInjection
                 DefectManifestEntry tempEntry = new DefectManifestEntry();
 
                 // 2. Slice disjoint batches for each existing-row defect
-                foreach (var defectSpec in defectManifest.DefectSpecs)
+                foreach (var defectSpec in defectSpecs)
                 {
-                    if (defectSpec.defectManifestEntry.Type == DefectType.ExtraRows)
+                    Enum.TryParse<DefectType>(defectSpec.Type, out DefectType defectType);
+
+                    if (defectType == DefectType.ExtraRows)
                     {
                         for (int i = 0; i < defectSpec.Count; i++)
                         {
                             var syntheticKey = new CompositeKey(999000 + i, 1);
 
                             tempEntry = await ApplySqlMutationAsync(
-                                defectSpec.defectManifestEntry.Type,
+                                defectType,
                                 syntheticKey,
-                                defectSpec.defectManifestEntry,
+                                defectSpec,
                                 conn,
                                 tx,
                                 ct);
                             tempEntry.Key = tempEntry.Key; // Use the synthetic key for logging
-                            defectManifestEntries.Add(tempEntry);
+                            manifest.Add(tempEntry);
                         }
                         continue;
                     }
 
-                    if (defectSpec.defectManifestEntry.Type == DefectType.Rounding)
+                    if (defectType == DefectType.Rounding)
                     {
                         int counter = 0;
                         while (counter < defectSpec.Count && cursor < pool.Count)
@@ -136,13 +111,13 @@ namespace SalesDW.Generator.DefectInjection
                             else
                             {
                                 tempEntry = await ApplySqlMutationAsync(
-                                    defectSpec.defectManifestEntry.Type,
+                                    defectType,
                                     currentKey,
-                                    defectSpec.defectManifestEntry,
+                                    defectSpec,
                                     conn,
                                     tx,
                                     ct);
-                                defectManifestEntries.Add(tempEntry);
+                                manifest.Add(tempEntry);
                                 counter++;
                                 cursor++;
                             }
@@ -151,14 +126,14 @@ namespace SalesDW.Generator.DefectInjection
                         continue;
                     }
 
-                    if (defectSpec.defectManifestEntry.Type == DefectType.StringFormat)
+                    if (defectType == DefectType.StringFormat)
                     {
                         int counter = 0;
                         while (counter < defectSpec.Count && cursor < pool.Count)
                         {
                             var currentKey = pool[cursor];
                             var rowBeforeEditing = await FetchRowAsDictionaryAsync(conn, tx, currentKey);
-                            string? originalValue = rowBeforeEditing[defectSpec.defectManifestEntry.AffectedColumn]?.ToString();
+                            string? originalValue = rowBeforeEditing[defectSpec.Column]?.ToString();
                             if (originalValue == null || !originalValue.Contains(" "))
                             {
                                 // Skip this key if the original value is null or does not contain spaces
@@ -167,18 +142,33 @@ namespace SalesDW.Generator.DefectInjection
                             else
                             {
                                 tempEntry = await ApplySqlMutationAsync(
-                                    defectSpec.defectManifestEntry.Type,
+                                    defectType,
                                     currentKey,
-                                    defectSpec.defectManifestEntry,
+                                    defectSpec,
                                     conn,
                                     tx,
                                     ct);
-                                defectManifestEntries.Add(tempEntry);
+                                manifest.Add(tempEntry);
                                 counter++;
                                 cursor++;
                             }
                         }
                         continue;
+                    }
+
+                    if (defectType == DefectType.UnexpectedNull)
+                    {
+                        var columnToNullify = defectSpec.Column;
+
+                        string[] unexpectedNullParams = { _tableName };
+
+                        var makeColumnNullableScript = BuildSql(MakeColumnNullable_Template, unexpectedNullParams);
+                        var makeColumnNullableParameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["@ColumnName"] = columnToNullify,
+                        };
+                        var makeColumnNullableStep = new SqlStep($"Making column {columnToNullify} nullable in {_tableName})", makeColumnNullableScript, makeColumnNullableParameters);
+                        await DbExecutor.ExecuteAsync(conn, tx, makeColumnNullableStep, ct: ct);
                     }
 
                     if (cursor + defectSpec.Count > pool.Count)
@@ -190,22 +180,28 @@ namespace SalesDW.Generator.DefectInjection
                     foreach (var key in batch)
                     {
                         tempEntry = await ApplySqlMutationAsync(
-                            defectSpec.defectManifestEntry.Type,
+                            defectType,
                             key,
-                            defectSpec.defectManifestEntry,
+                            defectSpec,
                             conn,
                             tx,
                             ct);
-                        defectManifestEntries.Add(tempEntry);
+                        manifest.Add(tempEntry);
                     }
 
                 }
 
                 await tx.CommitAsync(ct);
                 Log.Information("Defect Injection completed successfully.");
-                DefectLog.Information("\n\n{DefectManifest}", JsonSerializer.Serialize(defectManifestEntries, new JsonSerializerOptions { WriteIndented = true }));
+                var options = new JsonSerializerOptions
+                {
+                    Converters = { new JsonStringEnumConverter() },
+                    WriteIndented = true
+                };
 
-                var keys = defectManifestEntries
+                DefectLog.Information("\n\n{DefectManifest}", JsonSerializer.Serialize(manifest.DefectEntry, options));
+
+                var keys = manifest.DefectEntry
                     .Select(e => (e.Key.OrderId, e.Key.ProductId))
                     .Distinct()
                     .ToList();
@@ -216,14 +212,14 @@ namespace SalesDW.Generator.DefectInjection
 
                 string sql = $"""
                     SELECT f.*
-                    FROM [Northwind].[dbo].[FactOrderLine] AS f
+                    FROM {_tableName} AS f
                     JOIN (VALUES {valuesList}) AS k(OrderID, ProductID)
                       ON f.OrderID = k.OrderID
                      AND f.ProductID = k.ProductID;
                     """;
                 DefectLog.Information("\n\n{sql}", sql);
 
-                return defectManifestEntries;
+                return manifest;
             }
             catch
             {
@@ -235,7 +231,7 @@ namespace SalesDW.Generator.DefectInjection
         private async Task<DefectManifestEntry> ApplySqlMutationAsync(
             DefectType defectType,
             CompositeKey key,
-            DefectManifestEntry defectManifestEntry,
+            DefectSpecification defectSpec,
             DbConnection conn,
             DbTransaction tx,
             CancellationToken ct = default)
@@ -294,7 +290,7 @@ namespace SalesDW.Generator.DefectInjection
                         defectManifestEntryResult.Key = newKey;
                         defectManifestEntryResult.AffectedColumn = null;
                         defectManifestEntryResult.OriginalValue = null; // Row did not exist originally
-                        defectManifestEntryResult.CorruptedValue = JsonSerializer.Serialize(extraRowStep.Parameters);
+                        defectManifestEntryResult.CorruptedValue = JsonSerializer.Serialize(extraRowStep.Parameters).Replace("@", "");
                         break;
 
                     case DefectType.NumericDrift:
@@ -323,11 +319,11 @@ namespace SalesDW.Generator.DefectInjection
                         decimal.TryParse(originalRow["UnitPrice"]?.ToString(), out decimal unitPrice);
                         defectManifestEntryResult.AffectedColumn = "UnitPrice";
                         defectManifestEntryResult.OriginalValue = originalRow["UnitPrice"]?.ToString();
-                        defectManifestEntryResult.CorruptedValue = Math.Round(unitPrice, 0, MidpointRounding.AwayFromZero).ToString();
+                        defectManifestEntryResult.CorruptedValue = ManifestFormat.Format(Math.Round(unitPrice, 0, MidpointRounding.AwayFromZero));
                         break;
 
                     case DefectType.Truncation:
-                        var columnToTruncate = defectManifestEntry.AffectedColumn;
+                        var columnToTruncate = defectSpec.Column;
                         var truncationStep = CreateStepForKey(
                             description: $"Truncation row in {_tableName} for Key ({key.OrderId}, {key.ProductId})",
                             template: String_Truncation_Template,
@@ -336,28 +332,28 @@ namespace SalesDW.Generator.DefectInjection
                            defectManifestEntryResult.AffectedColumn = columnToTruncate
                            );
                         await DbExecutor.ExecuteAsync(conn, tx, truncationStep, ct: ct);
-                        defectManifestEntryResult.AffectedColumn = defectManifestEntry.AffectedColumn;
+                        defectManifestEntryResult.AffectedColumn = defectSpec.Column;
                         defectManifestEntryResult.OriginalValue = originalRow[columnToTruncate]?.ToString();
                         defectManifestEntryResult.CorruptedValue = originalRow[columnToTruncate].ToString()?.Substring(0, Math.Max(0, originalRow[columnToTruncate]?.ToString()?.Length - 3 ?? 0));
                         break;
 
                     case DefectType.StringFormat:
-                        var columnToFormat = defectManifestEntry.AffectedColumn;
+                        var columnToFormat = defectSpec.Column;
                         var stringFormatStep = CreateStepForKey(
                             description: $"StringFormat row in {_tableName} for Key ({key.OrderId}, {key.ProductId})",
                             template: String_StringFormat_Template,
                             key: key,
                            _tableName,
-                           defectManifestEntryResult.AffectedColumn = defectManifestEntry.AffectedColumn
+                           defectManifestEntryResult.AffectedColumn = defectSpec.Column
                            );
                         await DbExecutor.ExecuteAsync(conn, tx, stringFormatStep, ct: ct);
-                        defectManifestEntryResult.AffectedColumn = defectManifestEntry.AffectedColumn;
+                        defectManifestEntryResult.AffectedColumn = defectSpec.Column;
                         defectManifestEntryResult.OriginalValue = originalRow[columnToFormat]?.ToString();
                         defectManifestEntryResult.CorruptedValue = originalRow[columnToFormat]?.ToString()?.Replace(" ", "_");
                         break;
 
                     case DefectType.DateShift:
-                        var columnToDateShift = defectManifestEntry.AffectedColumn;
+                        var columnToDateShift = defectSpec.Column;
                         var dateShiftStep = CreateStepForKey(
                             description: $"DateShift row in {_tableName} for Key ({key.OrderId}, {key.ProductId})",
                             template: Date_DateShift_Template,
@@ -367,12 +363,13 @@ namespace SalesDW.Generator.DefectInjection
                            );
                         await DbExecutor.ExecuteAsync(conn, tx, dateShiftStep, ct: ct);
                         defectManifestEntryResult.AffectedColumn = columnToDateShift;
-                        defectManifestEntryResult.OriginalValue = originalRow[columnToDateShift]?.ToString();
-                        defectManifestEntryResult.CorruptedValue = ParseDateTimeAndAddDays(defectManifestEntryResult.OriginalValue ?? string.Empty, 7);
+                        var parseDateTime = ParseDateTime(originalRow[columnToDateShift].ToString() ?? string.Empty);
+                        defectManifestEntryResult.OriginalValue = ManifestFormat.Format(parseDateTime);
+                        defectManifestEntryResult.CorruptedValue = ManifestFormat.Format(parseDateTime.AddDays(7));
                         break;
 
                     case DefectType.ColumnSwap:
-                        var columnToSwap = defectManifestEntry.AffectedColumn;
+                        var columnToSwap = defectSpec.Column;
                         var columnSwapStep = CreateStepForKey(
                             description: $"ColumnSwap row in {_tableName} for Key ({key.OrderId}, {key.ProductId})",
                             template: Structural_ColumnSwap_Template,
@@ -382,41 +379,79 @@ namespace SalesDW.Generator.DefectInjection
                            "ProductModifiedAt" // Swap with ShipDate for demonstration
                            );
                         await DbExecutor.ExecuteAsync(conn, tx, columnSwapStep, ct: ct);
-                        defectManifestEntryResult.AffectedColumn = columnToSwap;
-                        defectManifestEntryResult.OriginalValue = originalRow[columnToSwap]?.ToString();
-                        defectManifestEntryResult.CorruptedValue = originalRow["ProductModifiedAt"]?.ToString();
+                        defectManifestEntryResult.AffectedColumn = JsonSerializer.Serialize(new List<string> { columnToSwap, "ProductModifiedAt" });
+                        var affectedValues = new Dictionary<string, object?>
+                        {
+                            [columnToSwap] = ManifestFormat.Format(originalRow[columnToSwap]),
+                            ["ProductModifiedAt"] = ManifestFormat.Format(originalRow["ProductModifiedAt"])
+                        };
+                        defectManifestEntryResult.OriginalValue = JsonSerializer.Serialize(affectedValues);
+                        affectedValues = new Dictionary<string, object?>
+                        {
+                            [columnToSwap] = ManifestFormat.Format(originalRow["ProductModifiedAt"]),
+                            ["ProductModifiedAt"] = ManifestFormat.Format(originalRow[columnToSwap])
+                        };
+                        defectManifestEntryResult.CorruptedValue = JsonSerializer.Serialize(affectedValues);
                         break;
 
                     case DefectType.UnexpectedNull:
-                        var columnToNullify = defectManifestEntry.AffectedColumn;
-                        var unexpectedNullStep = CreateStepForKey(
-                            description: $"UnexpectedNull row in {_tableName} for Key ({key.OrderId}, {key.ProductId})",
-                            template: Nullability_UnexpectedNull_Template,
-                            key: key,
-                           _tableName,
-                           columnToNullify,
-                            "NULL"
-                           );
-                        try
-                        {
-                            await DbExecutor.ExecuteAsync(conn, tx, unexpectedNullStep, ct: ct);
-                        }
-                        catch (SqlException ex) when (ex.Number == 515)
-                        {
-                            Log.Warning("NULL rejected for {Column} on {Key}; skipping defect", columnToNullify, key);
-                        }
+                        var columnToNullify = defectSpec.Column;
+                        string[] unexpectedNullParams = { _tableName, columnToNullify };
 
-                        string tempStr = @"UPDATE {0} SET {1} = ' ' WHERE OrderID = @OrderId AND ProductID = @ProductId;";
-                        string sql = string.Format(tempStr,
-                            "[Northwind].[dbo].[FactOrderLine]",
-                            columnToNullify);
-                        unexpectedNullStep = CreateStepForKey(
-                            description: $"UnexpectedNull row in {_tableName} for Key ({key.OrderId}, {key.ProductId})",
-                            template: sql,
-                            key: key,
-                           _tableName
-                           );
+                        ////var makeColumnNullableScript = BuildSql(MakeColumnNullable_Template, unexpectedNullParams);
+                        ////var makeColumnNullableParameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        ////{
+                        ////    ["@ColumnName"] = columnToNullify,
+                        ////};
+                        ////var makeColumnNullableStep = new SqlStep($"Making column nullable in {_tableName} for Key ({key.OrderId}, {key.ProductId})", makeColumnNullableScript, makeColumnNullableParameters);
+                        ////await DbExecutor.ExecuteAsync(conn, tx, makeColumnNullableStep, ct: ct);
+
+
+                        var unexpectedNullScript = BuildSql(Nullability_UnexpectedNull_Template, unexpectedNullParams);
+                        var unexpectedNullParameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["@OrderId"] = key.OrderId,
+                            ["@ProductId"] = key.ProductId,
+                            ["@NewValue"] = DBNull.Value
+                        };
+                        var unexpectedNullStep = new SqlStep($"OrphanedChild row in {_tableName} for Key ({key.OrderId}, {key.ProductId})", unexpectedNullScript, unexpectedNullParameters);
                         await DbExecutor.ExecuteAsync(conn, tx, unexpectedNullStep, ct: ct);
+
+
+
+
+
+
+
+
+                        ////var unexpectedNullStep = CreateStepForKey(
+                        ////    description: $"UnexpectedNull row in {_tableName} for Key ({key.OrderId}, {key.ProductId})",
+                        ////    template: Nullability_UnexpectedNull_Template,
+                        ////    key: key,
+                        ////   _tableName,
+                        ////   columnToNullify,
+                        ////    "NULL"
+                        ////   );
+                        ////try
+                        ////{
+                        ////    await DbExecutor.ExecuteAsync(conn, tx, unexpectedNullStep, ct: ct);
+                        ////}
+                        ////catch (SqlException ex) when (ex.Number == 515)
+                        ////{
+                        ////    Log.Warning("NULL rejected for {Column} on {Key}; skipping defect", columnToNullify, key);
+                        ////}
+
+                        ////string tempStr = @"UPDATE {0} SET {1} = ' ' WHERE OrderID = @OrderId AND ProductID = @ProductId;";
+                        ////string sql = string.Format(tempStr,
+                        ////    _tableName,
+                        ////    columnToNullify);
+                        ////unexpectedNullStep = CreateStepForKey(
+                        ////    description: $"UnexpectedNull row in {_tableName} for Key ({key.OrderId}, {key.ProductId})",
+                        ////    template: sql,
+                        ////    key: key,
+                        ////   _tableName
+                        ////   );
+                        ////await DbExecutor.ExecuteAsync(conn, tx, unexpectedNullStep, ct: ct);
 
                         defectManifestEntryResult.AffectedColumn = columnToNullify;
                         defectManifestEntryResult.OriginalValue = originalRow[columnToNullify]?.ToString();
@@ -424,7 +459,7 @@ namespace SalesDW.Generator.DefectInjection
                         break;
 
                     case DefectType.DefaultSubstitution:
-                        var columnToDefault = defectManifestEntry.AffectedColumn;
+                        var columnToDefault = defectSpec.Column;
                         var defaultSubstitutionStep = CreateStepForKey(
                             description: $"DefaultSubstitution row in {_tableName} for Key ({key.OrderId}, {key.ProductId})",
                             template: Nullability_DefaultSubstitution_Template,
@@ -434,43 +469,58 @@ namespace SalesDW.Generator.DefectInjection
                         await DbExecutor.ExecuteAsync(conn, tx, defaultSubstitutionStep, ct: ct);
                         defectManifestEntryResult.AffectedColumn = columnToDefault;
                         defectManifestEntryResult.OriginalValue = originalRow[columnToDefault]?.ToString();
-                        defectManifestEntryResult.CorruptedValue = "DEFAULT";
+                        defectManifestEntryResult.CorruptedValue = "UNKNOWN";
                         break;
 
                     case DefectType.OrphanedChild:
-                        var columnToOrphan = defectManifestEntry.AffectedColumn;
-                        var orphanedChildStep = CreateStepForKey(
-                            description: $"OrphanedChild row in {_tableName} for Key ({key.OrderId}, {key.ProductId})",
-                            template: Relational_OrphanedChild_Template,
-                            key: key,
-                           _tableName,
-                           columnToOrphan
-                           );
+                        var columnToOrphan = defectSpec.Column;
+
+                        var orphanedChild = GetOrphanedChild(_rng, _tableName).Result;
+
+                        string[] sqlParams = { _tableName, columnToOrphan };
+                        var sql2 = BuildSql(Relational_OrphanedChild_Template, sqlParams);
+
+                        var parameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["@OrderId"] = key.OrderId,
+                            ["@ProductId"] = key.ProductId,
+                            ["@EmployeeName"] = orphanedChild
+                        };
+
+                        var orphanedChildStep = new SqlStep($"OrphanedChild row in {_tableName} for Key ({key.OrderId}, {key.ProductId})", sql2, parameters);
                         await DbExecutor.ExecuteAsync(conn, tx, orphanedChildStep, ct: ct);
 
                         defectManifestEntryResult.AffectedColumn = columnToOrphan;
                         defectManifestEntryResult.OriginalValue = originalRow[columnToOrphan]?.ToString();
-                        defectManifestEntryResult.CorruptedValue = "INVALID";
+                        defectManifestEntryResult.CorruptedValue = orphanedChild;
                         break;
 
                     case DefectType.WrongLookup:
-                        var columnToWrongLookup = defectManifestEntry.AffectedColumn;
-                        var wrongLookupStep = CreateStepForKey(
-                                description: $"WrongLookup row in {_tableName} for Key ({key.OrderId}, {key.ProductId})",
-                                template: Relational_WrongLookup_Template,
-                                key: key,
-                            _tableName,
-                            columnToWrongLookup
-                            );
+                        var randomCustomerName = await GetRandomCustomerName(_rng.Next(), originalRow["CustomerID"]?.ToString() ?? string.Empty);
+                        var columnToWrongLookup = defectSpec.Column;
+
+                        var tempSql = BuildSql(Relational_WrongLookup_Template, _tableName, columnToWrongLookup);
+                        var myParams = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["@CustomerName"] = randomCustomerName,
+                            ["@OrderId"] = key.OrderId,
+                            ["@ProductId"] = key.ProductId
+                        };
+
+                        var wrongLookupStep = new SqlStep($"WrongLookup row in {_tableName} for Key ({key.OrderId}, {key.ProductId})", tempSql, myParams);
+
+
+
                         await DbExecutor.ExecuteAsync(conn, tx, wrongLookupStep, ct: ct);
+
 
                         defectManifestEntryResult.AffectedColumn = columnToWrongLookup;
                         defectManifestEntryResult.OriginalValue = originalRow[columnToWrongLookup]?.ToString();
-                        defectManifestEntryResult.CorruptedValue = "WRONG";
+                        defectManifestEntryResult.CorruptedValue = randomCustomerName;
                         break;
 
                     case DefectType.RuleViolation:
-                        var columnToRuleViolation = defectManifestEntry.AffectedColumn;
+                        var columnToRuleViolation = defectSpec.Column;
                         var ruleViolationStep = CreateStepForKey(
                                 description: $"RuleViolation row in {_tableName} for Key ({key.OrderId}, {key.ProductId})",
                                 template: BusinessLogic_RuleViolation_Template,
@@ -553,6 +603,7 @@ namespace SalesDW.Generator.DefectInjection
                 ["@ProductId"] = key.ProductId
             };
 
+            // parameters are added without quotes, so they can be used in the SQL template directly
             if (extraParams is not null)
             {
                 foreach (var (paramName, value) in extraParams)
@@ -570,6 +621,7 @@ namespace SalesDW.Generator.DefectInjection
            CompositeKey key,
            params string[] identifiers)
         {
+            // Build the SQL statement by replacing placeholders in the template with actual identifiers in quotes
             var sql = BuildSql(template, identifiers);
 
             var parameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
@@ -579,6 +631,49 @@ namespace SalesDW.Generator.DefectInjection
             };
 
             return new SqlStep(description, sql, parameters);
+        }
+
+        public static SqlStep CreateStepForKey(
+            string description,
+            string sql,
+            CompositeKey key,
+            string[] identifiers,
+            IEnumerable<KeyValuePair<string, object?>>? extraParams = null)
+        {
+            var parameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["@OrderId"] = key.OrderId,
+                ["@ProductId"] = key.ProductId
+            };
+
+            // parameters are added without quotes, so they can be used in the SQL template directly
+            if (extraParams is not null)
+            {
+                foreach (var (paramName, value) in extraParams)
+                {
+                    parameters[paramName] = value;
+                }
+            }
+
+            return new SqlStep(description, sql, parameters);
+        }
+
+        public static string GetDefaultValueForColumn(Random rng, string columnName)
+        {
+            var f = new Faker("en_US") { Random = new Randomizer(rng.Next()) };
+
+            return columnName switch
+            {
+                "CustomerName" => $"'{Fit(f, x => x.Company.CompanyName(), 40)}'",
+                "EmployeeName" => $"'{Fit(f, x => x.Name.FullName(), 40)}'",
+                "Quantity" => "1",
+                "UnitPrice" => "0.00",
+                "Discount" => "0.00",
+                "Notes" => "''",
+                "ShipDate" => "NULL",
+                "StatusId" => "1",
+                _ => throw new ArgumentException($"No default value defined for column '{columnName}'")
+            };
         }
 
         public static SqlStep CreateSyntheticExtraRowStep(
@@ -596,13 +691,13 @@ namespace SalesDW.Generator.DefectInjection
             var requiredDate = orderDate.AddDays(rng.Next(7, 21));
             int daysToShip = rng.Next(1, 10);
             var shippedDate = orderDate.AddDays(daysToShip);
-            string shipStatus = shippedDate <= requiredDate ? "OnTime" : "Late";
+            string shipStatus = shippedDate <= requiredDate ? "ON TIME" : "Late";
 
             // Generate consistent financial math
             short quantity = (short)rng.Next(1, 50);
             decimal unitPrice = Math.Round((decimal)(rng.NextDouble() * 90 + 5), 2);
             decimal listPrice = Math.Round(unitPrice * 1.10m, 2);
-            decimal discountPct = rng.Next(0, 4) * 0.05m; // 0%, 5%, 10%, or 15%
+            decimal discountPct = (rng.Next(0, 4) * 5m) / 100m; // 0%, 5%, 10%, or 15%
             decimal grossAmount = Math.Round(quantity * unitPrice, 2);
             decimal netAmount = Math.Round(grossAmount * (1 - discountPct), 2);
 
@@ -735,266 +830,38 @@ namespace SalesDW.Generator.DefectInjection
                 $"Could not generate a value of length <= {maxLength} after {maxTries} tries.");
         }
 
-        static string ParseDateTimeAndAddDays(string dateTimeStr, int daysToAdd, string format = "yyyy-MM-dd HH:mm:ss")
+        static DateTime ParseDateTimeAndAddDays(string dateTimeStr, int daysToAdd, string format = "yyyy-MM-dd HH:mm:ss")
         {
-            string[] formats =
-                [
-                    "M/d/yyyy h:mm:ss tt",     // 1/7/1997 12:00:00 AM
-                    "yyyy-MM-dd HH:mm:ss",     // 1997-01-07 00:00:00
-                    "yyyy-MM-dd HH:mm:ss.fff"
-                ];
-
-            if (DateTime.TryParseExact(dateTimeStr, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime parsedDate))
+            if (DateTime.TryParse(dateTimeStr, out DateTime parsedDate))
             {
-                return parsedDate.AddDays(daysToAdd).ToString("yyyy-MM-dd HH:mm:ss");
+                return parsedDate.AddDays(daysToAdd);
             }
 
             throw new FormatException($"Input string '{dateTimeStr}' was not in the expected format '{format}'.");
         }
+
+        static DateTime ParseDateTime(string dateTimeStr)
+        {
+            if (DateTime.TryParse(dateTimeStr, out DateTime parsedDate))
+            {
+                return parsedDate;
+            }
+
+            throw new FormatException($"Input string '{dateTimeStr}' cannot be parsed as a DateTime.");
+        }
+
+        public static class ManifestFormat
+        {
+            public static string? Format(object? value) => value switch
+            {
+                null or DBNull => null,
+                DateTime dt => dt.ToString("o", CultureInfo.InvariantCulture),   // 1997-01-23T00:00:00.0000000
+                DateTimeOffset dto => dto.ToString("o", CultureInfo.InvariantCulture),
+                decimal m => m.ToString("F2", CultureInfo.InvariantCulture),   // 22 -> "22.00"
+                double d => d.ToString("F2", CultureInfo.InvariantCulture),
+                IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),   // ints, etc.
+                _ => value.ToString()
+            };
+        }
     }
 }
-
-
-
-////public async Task<Action<DefectType, CompositeKey, DefectManifestEntry>> CreateMutationActionAsync()
-////{
-////    return (defectType, key, defectManifestEntry) =>
-////    {
-////        using var conn = new SqlConnection(_connectionString);
-////        conn.Open();
-////        using var tx = conn.BeginTransaction();
-
-////        try
-////        {
-////            // 1. Snapshot the existing row before mutation for audit/debugging
-////            var originalRow = FetchRowAsDictionary(conn, tx, key);
-////            if (originalRow == null && defectType != DefectType.ExtraRows)
-////            {
-////                throw new InvalidOperationException($"Row not found for Key ({key.OrderId}, {key.ProductId})");
-////            }
-
-////            string originalRowJson = originalRow != null ? JsonSerializer.Serialize(originalRow) : "null";
-
-////            // 2. Execute the mutation based on DefectType
-////            switch (defectType)
-////            {
-////                case DefectType.MissingRows:
-////                    ExecuteNonQuery(conn, tx,
-////                        $"DELETE FROM {_tableName} WHERE OrderId = @OrderId AND ProductId = @ProductId",
-////                        key);
-
-////                    defectManifestEntry.OriginalValue = originalRowJson;
-////                    defectManifestEntry.CorruptedValue = null; // Row deleted
-////                    break;
-
-////                case DefectType.DuplicateRows:
-////                    // Inserts a duplicate row (assumes table allows duplicate composite keys or generates a new surrogate PK)
-////                    ExecuteNonQuery(conn, tx, RowLevel_DuplicateRows_Template,
-////                        key);
-
-////                    defectManifestEntry.OriginalValue = originalRowJson;
-////                    defectManifestEntry.CorruptedValue = originalRowJson; // Duplicated row data
-////                    break;
-
-////                /*
-////            case DefectType.ExtraRows:
-////                var newKey = new CompositeKey(key.OrderId, key.ProductId + 9999);
-////                ExecuteNonQuery(conn, tx,
-////                    $@"INSERT INTO {_tableName} (OrderId, ProductId, Quantity, UnitPrice, Discount, Notes, ShipDate, StatusId)
-////                   VALUES (@OrderId, @ProductId, 1, 9.99, 0, 'Injected Extra Row', GETUTCDATE(), 1)",
-////                    newKey);
-
-////                var insertedRow = FetchRowAsDictionary(conn, tx, newKey);
-////                manifest.Add(new DefectManifestEntry
-////                {
-////                    Type = defectType,
-////                    Key = newKey,
-////                    OriginalValue = null,
-////                    CorruptedValue = JsonSerializer.Serialize(insertedRow)
-////                });
-////                break;
-
-////            case DefectType.NumericDrift:
-////                ApplyColumnMutation(conn, tx, key, manifest, defectType,
-////                    column: "UnitPrice",
-////                    originalRow: originalRow!,
-////                    sqlExpression: "UnitPrice * 1.05"); // +5% drift
-////                break;
-
-////            case DefectType.Rounding:
-////                ApplyColumnMutation(conn, tx, key, manifest, defectType,
-////                    column: "UnitPrice",
-////                    originalRow: originalRow!,
-////                    sqlExpression: "ROUND(UnitPrice, 0)");
-////                break;
-
-////            case DefectType.Truncation:
-////                ApplyColumnMutation(conn, tx, key, manifest, defectType,
-////                    column: "Notes",
-////                    originalRow: originalRow!,
-////                    sqlExpression: "LEFT(Notes, 5)");
-////                break;
-
-////            case DefectType.StringFormat:
-////                ApplyColumnMutation(conn, tx, key, manifest, defectType,
-////                    column: "Notes",
-////                    originalRow: originalRow!,
-////                    sqlExpression: "UPPER(Notes)");
-////                break;
-
-////            case DefectType.DateShift:
-////                ApplyColumnMutation(conn, tx, key, manifest, defectType,
-////                    column: "ShipDate",
-////                    originalRow: originalRow!,
-////                    sqlExpression: "DATEADD(day, 7, ShipDate)");
-////                break;
-
-////            case DefectType.ColumnSwap:
-////                // Swaps Quantity and StatusId
-////                ExecuteNonQuery(conn, tx,
-////                    $@"UPDATE {_tableName} 
-////                   SET Quantity = StatusId, StatusId = Quantity 
-////                   WHERE OrderId = @OrderId AND ProductId = @ProductId",
-////                    key);
-
-////                manifest.Add(new DefectManifestEntry
-////                {
-////                    Type = defectType,
-////                    Key = key,
-////                    AffectedColumn = "Quantity <-> StatusId",
-////                    OriginalValue = $"{originalRow!["Quantity"]} <-> {originalRow["StatusId"]}",
-////                    CorruptedValue = $"{originalRow["StatusId"]} <-> {originalRow["Quantity"]}"
-////                });
-////                break;
-
-////            case DefectType.UnexpectedNull:
-////                ApplyColumnMutation(conn, tx, key, manifest, defectType,
-////                    column: "Notes",
-////                    originalRow: originalRow!,
-////                    sqlExpression: "NULL");
-////                break;
-
-////            case DefectType.DefaultSubstitution:
-////                ApplyColumnMutation(conn, tx, key, manifest, defectType,
-////                    column: "Discount",
-////                    originalRow: originalRow!,
-////                    sqlExpression: "0.00");
-////                break;
-
-////            case DefectType.OrphanedChild:
-////                // Sets ProductId to a non-existent foreign key (requires FK constraints disabled or deferred)
-////                int orphanProductId = -1;
-////                ExecuteNonQuery(conn, tx,
-////                    $@"UPDATE {_tableName} SET ProductId = @NewVal 
-////                   WHERE OrderId = @OrderId AND ProductId = @ProductId",
-////                    key,
-////                    new SqlParameter("@NewVal", orphanProductId));
-
-////                manifest.Add(new DefectManifestEntry
-////                {
-////                    Type = defectType,
-////                    Key = key,
-////                    AffectedColumn = "ProductId",
-////                    OriginalValue = key.ProductId.ToString(),
-////                    CorruptedValue = orphanProductId.ToString()
-////                });
-////                break;
-
-////            case DefectType.WrongLookup:
-////                ApplyColumnMutation(conn, tx, key, manifest, defectType,
-////                    column: "StatusId",
-////                    originalRow: originalRow!,
-////                    sqlExpression: "99"); // Valid FK ID, but semantically wrong status
-////                break;
-
-////            case DefectType.RuleViolation:
-////                ApplyColumnMutation(conn, tx, key, manifest, defectType,
-////                    column: "Quantity",
-////                    originalRow: originalRow!,
-////                    sqlExpression: "-10"); // Violates business rule (Quantity > 0)
-////                break;
-////            */
-////                default:
-////                    //throw new ArgumentOutOfRangeException(nameof(defectType), defectType, null);
-////                    break; // For now, ignore unimplemented defect types
-////            }
-
-////            tx.Commit();
-////        }
-////        catch
-////        {
-////            tx.Rollback();
-////            throw;
-////        }
-////    };
-////}
-
-////public Task<Func<DefectType, CompositeKey, DefectManifestEntry, CancellationToken, Task>> CreateMutationActionAsync(
-////    Func<DbConnection> connectionFactory)
-////{
-////    // Note: Since there is no 'await' outside the returned lambda, 
-////    // we can return Task.FromResult instead of marking the outer method 'async'.
-////    Func<DefectType, CompositeKey, DefectManifestEntry, CancellationToken, Task> mutationFunc =
-////        async (defectType, key, defectManifestEntry, ct) =>
-////        {
-////            await using var conn = connectionFactory();
-////            await conn.OpenAsync(ct);
-////            await using var tx = await conn.BeginTransactionAsync(ct);
-
-////            try
-////            {
-////                // 1. Snapshot the existing row before mutation for audit/debugging
-////                // (Consider making FetchRowAsDictionary async and accepting DbConnection/DbTransaction too)
-////                var originalRow = await FetchRowAsDictionaryAsync(conn, tx, key);
-////                if (originalRow == null && defectType != DefectType.ExtraRows)
-////                {
-////                    throw new InvalidOperationException($"Row not found for Key ({key.OrderId}, {key.ProductId})");
-////                }
-
-////                string originalRowJson = originalRow != null ? JsonSerializer.Serialize(originalRow) : "null";
-
-////                // 2. Execute the mutation based on DefectType
-////                switch (defectType)
-////                {
-////                    case DefectType.MissingRows:
-////                        var deleteStep = CreateStepForKey(
-////                            description: $"Delete row from {_tableName}",
-////                            sql: $"DELETE FROM {_tableName} WHERE OrderId = @OrderId AND ProductId = @ProductId",
-////                            key: key);
-
-////                        await DbExecutor.ExecuteAsync(conn, tx, deleteStep, ct: ct);
-
-////                        defectManifestEntry.OriginalValue = originalRowJson;
-////                        defectManifestEntry.CorruptedValue = null; // Row deleted
-////                        break;
-
-////                    case DefectType.DuplicateRows:
-////                        var duplicateStep = CreateStepForKey(
-////                            description: $"Duplicate row in {_tableName}",
-////                            sql: $@"INSERT INTO {_tableName} (OrderId, ProductId, Quantity, UnitPrice, Discount, Notes, ShipDate, StatusId)
-////                                    SELECT OrderId, ProductId, Quantity, UnitPrice, Discount, Notes, ShipDate, StatusId
-////                                    FROM {_tableName} WHERE OrderId = @OrderId AND ProductId = @ProductId",
-////                            key: key);
-
-////                        await DbExecutor.ExecuteAsync(conn, tx, duplicateStep, ct: ct);
-
-////                        defectManifestEntry.OriginalValue = originalRowJson;
-////                        defectManifestEntry.CorruptedValue = originalRowJson; // Duplicated row data
-////                        break;
-
-////                    default:
-////                        break; // For now, ignore unimplemented defect types
-////                }
-
-////                await tx.CommitAsync(ct);
-////            }
-////            catch
-////            {
-////                // RollbackAsync uses CancellationToken.None so a canceled request still rolls back cleanly
-////                await tx.RollbackAsync(CancellationToken.None);
-////                throw;
-////            }
-////        };
-
-////    return Task.FromResult(mutationFunc);
-////}

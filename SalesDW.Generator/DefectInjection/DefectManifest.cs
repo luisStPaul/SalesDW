@@ -1,40 +1,61 @@
 ﻿using DataValidation.Core.Configuration;
+using System.Text.Json.Serialization;
 
 namespace SalesDW.Generator.DefectInjection
 {
     public class DefectManifest
     {
+        private int _nextId;
+
+        public DefectManifest(int seed = 0)
+        {
+            Seed = seed;
+            _nextId = 0;
+            GeneratedAtUtc = DateTime.UtcNow;
+        }
+
+        private readonly List<DefectManifestEntry> _defectEntry = new();
+
         public int Seed { get; set; }
 
         public DateTime GeneratedAtUtc { get; set; } = DateTime.UtcNow;
 
-        public List<DefectSpec> DefectSpecs { get; set; } = new();
+        public IReadOnlyList<DefectManifestEntry> DefectEntry => _defectEntry;
 
-        public void Add(DefectSpec entry) => DefectSpecs.Add(entry);
-    }
+        public void Add(DefectManifestEntry entry)
+        {
+            entry.DefectID = Interlocked.Increment(ref _nextId) - 1;
+            _defectEntry.Add(entry);
+        }
 
-    public sealed class DefectSpec
-    {
-        public DefectManifestEntry defectManifestEntry { get; set; } = default!;
-
-        public int Count { get; set; }
+        public int DefectCount(DefectType defectType)
+        {
+            return DefectEntry.Count(e => e.Type == defectType);
+        }
     }
 
     public class DefectManifestEntry
     {
+        [JsonInclude] // Required if you want System.Text.Json to serialize a private property
+        public int DefectID { get; internal set; } = -1;   // -1 = not yet assigned
+
+        [JsonConverter(typeof(JsonStringEnumConverter))]
         public DefectType Type { get; set; }
+
         public CompositeKey Key { get; set; } = default!;
+
         public string? AffectedColumn { get; set; }
+
         public string? OriginalValue { get; set; }
+
         public string? CorruptedValue { get; set; }
+
+        public DefectManifestEntry() { }
 
         public DefectManifestEntry(DefectType type, CompositeKey key)
         {
             Type = type;
             Key = key;
         }
-
-        public DefectManifestEntry()
-        { }
     }
 }

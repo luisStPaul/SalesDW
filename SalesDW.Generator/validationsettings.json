@@ -67,102 +67,6 @@
     },
 
     // ---------------------------------------------------------------
-    // TABLES: keys and defect injection, per table.
-    // Every defect uses EITHER "Count" (exact rows) OR "Percent" (of the table's rows).
-    // ---------------------------------------------------------------
-    "Tables": [
-      {
-        "Name": "dbo.Orders",
-        "KeyColumns": [ "OrderID" ],
-        "Defects": {
-          "MissingRows": {
-            "Enabled": true,
-            "Count": 5
-          },
-          "DuplicateRows": {
-            "Enabled": true,
-            "Percent": 0.5
-          },
-          "ExtraRows": {
-            "Enabled": true,
-            "Count": 1
-          },
-          "NullValues": {
-            "Enabled": true,
-            "Count": 2,
-            "Columns": [ "ShipCity" ]
-          },
-          "CaseChanges": {
-            "Enabled": true,
-            "Count": 2,
-            "Columns": [ "ShipName" ]
-          },
-          "WhitespaceChanges": {
-            "Enabled": false,
-            "Count": 2,
-            "Columns": [ "ShipCountry" ]
-          },
-          "NumericChanges": {
-            "Enabled": true,
-            "Count": 4,
-            "Columns": [ "Freight" ],
-            "Delta": 0.03
-          },
-          "TimestampShifts": {
-            "Enabled": true,
-            "Count": 3,
-            "Columns": [ "OrderDate" ],
-            "ShiftSeconds": {
-              "Min": 1,
-              "Max": 5
-            }
-          },
-          "OrphanForeignKeys": {
-            "Enabled": true,
-            "Count": 1,
-            "Columns": [ "CustomerID" ]
-          }
-        }
-      },
-      {
-        "Name": "dbo.OrderDetails",
-        "KeyColumns": [ "OrderID", "ProductID" ],
-        "Defects": {
-          "MissingRows": {
-            "Enabled": true,
-            "Percent": 0.25
-          },
-          "DuplicateRows": {
-            "Enabled": true,
-            "Count": 3
-          },
-          "NumericChanges": {
-            "Enabled": true,
-            "Count": 4,
-            "Columns": [ "UnitPrice" ],
-            "Delta": 0.01
-          }
-        }
-      },
-      {
-        "Name": "dbo.Customers",
-        "KeyColumns": [ "CustomerID" ],
-        "Defects": {
-          "CaseChanges": {
-            "Enabled": true,
-            "Count": 2,
-            "Columns": [ "CompanyName" ]
-          },
-          "WhitespaceChanges": {
-            "Enabled": true,
-            "Count": 2,
-            "Columns": [ "City" ]
-          }
-        }
-      }
-    ],
-
-    // ---------------------------------------------------------------
     // COMPARISON: what counts as "different"
     // ---------------------------------------------------------------
     "Comparison": {
@@ -198,6 +102,16 @@
       "OutputFolder": "TestResults",
       "FailOnAnyFailure": true
     },
+
+    // ---------------------------------------------------------------
+    // WAREHOUSE
+    // ---------------------------------------------------------------
+    "WarehouseOptions": {
+      "SourceSchema": "src",
+      "TargetSchema": "tgt",
+      "FactTable": "FactOrderLine"
+    },
+
     // ---------------------------------------------------------------
     // DEFECT INJECTION: global settings for defect injection (per-table settings override these)
     // ---------------------------------------------------------------
@@ -217,62 +131,62 @@
         {
           "Type": "ExtraRows",
           "Column": null,
-          "Count": 6
+          "Count": 7
         },
         {
           "Type": "NumericDrift",
           "Column": "NetAmount",
-          "Count": 4
+          "Count": 10
         },
         {
           "Type": "Rounding",
           "Column": "UnitPrice",
-          "Count": 7
+          "Count": 5
         },
         {
           "Type": "Truncation",
           "Column": "ProductName",
-          "Count": 3
+          "Count": 6
         },
         {
           "Type": "StringFormat",
           "Column": "CustomerName",
-          "Count": 8
+          "Count": 9
         },
         {
           "Type": "DateShift",
           "Column": "OrderDate",
-          "Count": 6
+          "Count": 12
         },
         {
           "Type": "ColumnSwap",
           "Column": "OrderModifiedAt",
-          "Count": 9
+          "Count": 10
         },
         {
           "Type": "UnexpectedNull",
           "Column": "ProductName",
-          "Count": 1
+          "Count": 4
         },
         {
           "Type": "DefaultSubstitution",
           "Column": "CustomerName",
-          "Count": 4
+          "Count": 7
         },
         {
           "Type": "OrphanedChild",
           "Column": "EmployeeName",
-          "Count": 7
+          "Count": 9
         },
         {
           "Type": "WrongLookup",
           "Column": "CustomerName",
-          "Count": 2
+          "Count": 5
         },
         {
           "Type": "RuleViolation",
           "Column": "Quantity",
-          "Count": 5
+          "Count": 8
         }
       ]
     }

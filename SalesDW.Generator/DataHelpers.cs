@@ -1,14 +1,18 @@
-﻿using Dapper;
+﻿using Bogus;
+using Dapper;
 using DataValidation.Core.Configuration;
 using DataValidation.Core.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.SqlServer.Management.Common;
 using Npgsql;
 using NUnit.Framework;
+using SalesDW.Generator.DefectInjection;
 using Serilog;
+using System.Data;
 using System.Text.Json;
 using Testcontainers.PostgreSql;
 using static DataValidation.Core.Data.SqlModels;
+using static SalesDW.Generator.DefectInjection.SQLDefectInjectionScripts;
 using static SalesDW.Generator.NorthwindDataHelpers;
 using static SalesDW.Generator.SqlServerDdl;
 using static SalesDW.Generator.SQLTemplates;
@@ -18,9 +22,16 @@ namespace SalesDW.Generator
 {
     public static class DataHelpers
     {
+        private static ValidationSettings _settings;
         private static ConfigurationSettings.ConnectionSettings _conn;
 
         private static RunSettings _runSettings;
+
+        private static WarehouseOptions _warehouseOptions;
+
+        private static string _sourceTable;
+
+        private static string _targetTable;
 
         /// <summary>The settings object ConnectionSettings. Available after CreateQADatabaseAndTable().</summary>
         public static ConfigurationSettings.ConnectionSettings Conn =>
@@ -29,6 +40,9 @@ namespace SalesDW.Generator
         /// <summary>The settings object RunSettings. Available after CreateQADatabaseAndTable().</summary>
         public static RunSettings RunSettings =>
             _runSettings ?? throw new InvalidOperationException("CreateQADatabaseAndTable() must be called first.");
+
+        public static WarehouseOptions WarehouseOptions =>
+            _warehouseOptions ?? throw new InvalidOperationException("WarehouseOptions has not been loaded from configuration file.");
 
         public static void CreateQADatabase()
         {
@@ -41,6 +55,9 @@ namespace SalesDW.Generator
                 END";
             using var command = new SqlCommand(createDbQuery, connection);
             command.ExecuteNonQuery();
+
+            _sourceTable = _warehouseOptions.SourceTable;
+            _targetTable = _warehouseOptions.TargetTable;
         }
 
         public static async Task CreateTableInQADatabaseAsync(string tableName, ColumnDef[] columns, IReadOnlyList<string> primaryKey)
@@ -80,10 +97,10 @@ namespace SalesDW.Generator
         public static async Task CreateQADatabaseAndTableAsync()
         {
             Log.Information("Verifying QA database and tables exist. Otherwise, create them.");
-            var settings = SettingsLoader.Load();
+            _settings = SettingsLoader.Load();
 
-            _conn = settings.Connections;
-            _runSettings = settings.Run;
+            _conn = _settings.Connections;
+            _runSettings = _settings.Run;
 
             // Persistent results DB: create if missing, never dropped
             await EnsureExistsAsync(_conn.Results);
@@ -94,6 +111,12 @@ namespace SalesDW.Generator
         {
             Log.Information("Creating FactOrderLine table in QA database.");
             await DbExecutor.ExecuteStepsAsync(() => new SqlConnection(_conn.Source), factOrderLineSchema);
+        }
+
+        public static async Task CreateFactOrderLineTableAsync(string destinationTable)
+        {
+            Log.Information($"Creating {destinationTable} table in QA database.");
+            await DbExecutor.ExecuteStepsAsync(() => new SqlConnection(_conn.Source), GetFactOrderLineTableSchema(destinationTable));
         }
 
         public static async Task CreateFactOrderLineStagingTableAsync()
@@ -108,7 +131,7 @@ namespace SalesDW.Generator
                     connection.Open();
                     using var cmd = new SqlCommand(Create_FactOrderLine_StagingTable_Script, connection);
                     await cmd.ExecuteNonQueryAsync();
-                    Log.Information($"Staging Table FactOrderLine in {dbName} database created successfully.");
+                    Log.Information($"Staging Table \"dbo.vw_Map_FactOrderLine\" in {dbName} database created successfully.");
                 }
             }
             catch (Exception ex)
@@ -118,7 +141,7 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task LoadFactOrderLineFromStagingTableAsync()
+        public static async Task LoadFactOrderLineFromStagingTableAsync(string destinationTable)
         {
             Log.Information("Loading FactOrderLine table from Staging table in Northwind database.");
             var dbName = new SqlConnectionStringBuilder(_conn.Source).InitialCatalog;
@@ -128,7 +151,7 @@ namespace SalesDW.Generator
                 using (var connection = new SqlConnection(_conn.Source))
                 {
                     connection.Open();
-                    using var cmd = new SqlCommand(Load_FactOrderLine_From_Staging_Script, connection);
+                    using var cmd = new SqlCommand(Load_FactOrderLine_From_Staging_Script(destinationTable), connection);
                     cmd.ExecuteNonQuery();
                     Log.Information($"FactOrderLine table loaded successfully from Staging table in {dbName} database.");
                 }
@@ -338,7 +361,25 @@ namespace SalesDW.Generator
             try
             {
                 Console.WriteLine("Creating and loading Flat Validation table ...");
-                await CreateFlatValidationTableAsync();
+
+                await CreateFactOrderLineStagingTableAsync();
+
+                ////await CreateFactOrderLineTableAsync();
+
+                ////await LoadFactOrderLineFromStagingTableAsync("dbo.FactOrderLine");
+
+                _warehouseOptions = _settings.WarehouseOptions;
+                var sourceTable = _warehouseOptions.SourceTable;
+
+                await CreateFactOrderLineTableAsync(sourceTable);
+
+                await LoadFactOrderLineFromStagingTableAsync(sourceTable);
+
+                var targetTable = _warehouseOptions.TargetTable;
+
+                await CreateFactOrderLineTableAsync(targetTable);
+
+                await LoadFactOrderLineFromStagingTableAsync(targetTable);
             }
             catch (Exception ex)
             {
@@ -477,6 +518,8 @@ namespace SalesDW.Generator
             }
         }
 
+        /************************************************************************************/
+        /*      ENLARGED TABLES CREATION  
         /************************************************************************************/
 
         public static async Task CustomersTable_AddAndPopulateCreadtedAtColumnAsync(string effectiveSeed = "")
@@ -667,11 +710,24 @@ namespace SalesDW.Generator
 
         public static async Task CreateFlatValidationTableAsync()
         {
-            await CreateFactOrderLineTableAsync();
+            ////await CreateFactOrderLineStagingTableAsync();
 
-            await CreateFactOrderLineStagingTableAsync();
+            ////await CreateFactOrderLineTableAsync();
 
-            await LoadFactOrderLineFromStagingTableAsync();
+            ////await LoadFactOrderLineFromStagingTableAsync("dbo.FactOrderLine");
+
+            _warehouseOptions = _settings.WarehouseOptions;
+            var sourceTable = _warehouseOptions.SourceTable;
+
+            await CreateFactOrderLineTableAsync(sourceTable);
+
+            await LoadFactOrderLineFromStagingTableAsync(sourceTable);
+
+            var targetTable = _warehouseOptions.TargetTable;
+
+            await CreateFactOrderLineTableAsync(targetTable);
+
+            await LoadFactOrderLineFromStagingTableAsync(targetTable);
         }
 
         public static async Task DropTable_DeleteTableIfExistsAsync(string tableName)
@@ -702,24 +758,34 @@ namespace SalesDW.Generator
         }
 
         /************************************************************************************/
+        /*      DEFECTS VERIFICATION
+        /************************************************************************************/
 
         public static async Task DataCreation_GrainCheck_VerificationAsync()
         {
             try
             {
-                var grain = await SQLDataQueries.QuerySingleRowAsync(() => new SqlConnection(_conn.Target), new SqlStep("Grain check", @"
-                            SELECT (SELECT COUNT(*) FROM dbo.OrderDetails_Baseline) AS SourceLines,
-                            (SELECT COUNT(*) FROM dbo.FactOrderLine)         AS TargetRows,
-                            (SELECT COUNT(*) FROM (SELECT OrderID, ProductID FROM dbo.FactOrderLine
-                            GROUP BY OrderID, ProductID HAVING COUNT(*) > 1) d) AS DuplicateKeys;"));
+                var sourceTable = _warehouseOptions.SourceTable;
 
+                var grain = await SQLDataQueries.QuerySingleRowAsync(() => new SqlConnection(_conn.Target),
+                    new SqlStep("Grain check", GrainCheck_Script(sourceTable)));
                 int sourceLines = grain.Get<int>("SourceLines");
                 int targetRows = grain.Get<int>("TargetRows");
                 int duplicateKeys = grain.Get<int>("DuplicateKeys");
-
                 Assert.IsTrue(sourceLines == targetRows && duplicateKeys == 0);
 
-                Log.Information("Grain check -  SourceLines: {SourceLines}, TargetRows: {TargetRows}, DuplicateKeys: {DuplicateKeys}", sourceLines, targetRows, duplicateKeys);
+                Log.Information("Grain check for {sourceTable} -  SourceLines: {SourceLines}, TargetRows: {TargetRows}, DuplicateKeys: {DuplicateKeys}", sourceTable, sourceLines, targetRows, duplicateKeys);
+
+                var targetTable = _warehouseOptions.SourceTable;
+
+                grain = await SQLDataQueries.QuerySingleRowAsync(() => new SqlConnection(_conn.Target),
+                    new SqlStep("Grain check", GrainCheck_Script(targetTable)));
+                sourceLines = grain.Get<int>("SourceLines");
+                targetRows = grain.Get<int>("TargetRows");
+                duplicateKeys = grain.Get<int>("DuplicateKeys");
+                Assert.IsTrue(sourceLines == targetRows && duplicateKeys == 0);
+
+                Log.Information("Grain check for {targetTable} -  SourceLines: {SourceLines}, TargetRows: {TargetRows}, DuplicateKeys: {DuplicateKeys}", targetTable, sourceLines, targetRows, duplicateKeys);
 
             }
             catch (Exception ex)
@@ -733,22 +799,29 @@ namespace SalesDW.Generator
         {
             try
             {
-                var grain = await SQLDataQueries.QuerySingleRowAsync(() => new SqlConnection(_conn.Target), new SqlStep("Lookup Defaults", @"
-                            SELECT SUM(CASE WHEN CustomerName = N'UNKNOWN'       THEN 1 ELSE 0 END) AS UnknownCustomers,
-                                   SUM(CASE WHEN CategoryName = N'UNCATEGORIZED' THEN 1 ELSE 0 END) AS Uncategorized,
-                                   SUM(CASE WHEN EmployeeName = N'UNASSIGNED'    THEN 1 ELSE 0 END) AS Unassigned,
-                                   SUM(CASE WHEN ShipperName  = N'UNKNOWN'       THEN 1 ELSE 0 END) AS UnknownShippers
-                            FROM dbo.FactOrderLine;"));
+                var sourceTable = _warehouseOptions.SourceTable;
 
+                var grain = await SQLDataQueries.QuerySingleRowAsync(() => new SqlConnection(_conn.Target), new SqlStep("Lookup Defaults", LookupDefaults_Script(sourceTable)));
                 int UnknownCustomers = grain.Get<int>("UnknownCustomers");
                 int Uncategorized = grain.Get<int>("Uncategorized");
                 int Unassigned = grain.Get<int>("Unassigned");
                 int UnknownShippers = grain.Get<int>("UnknownShippers");
                 Assert.IsTrue(UnknownCustomers == 0 && Uncategorized == 0 && Unassigned == 0 && UnknownShippers == 0);
 
-                Log.Information("Lookup Defaults -  UnknownCustomers: {UnknownCustomers}, Uncategorized: {Uncategorized}, Unassigned: {Unassigned}, UnknownShippers: {UnknownShippers}",
-                    UnknownCustomers, Uncategorized, Unassigned, UnknownShippers);
+                Log.Information("Lookup Defaults in {sourceTable} -  UnknownCustomers: {UnknownCustomers}, Uncategorized: {Uncategorized}, Unassigned: {Unassigned}, UnknownShippers: {UnknownShippers}",
+                    sourceTable, UnknownCustomers, Uncategorized, Unassigned, UnknownShippers);
 
+                var targetTable = _warehouseOptions.SourceTable;
+
+                grain = await SQLDataQueries.QuerySingleRowAsync(() => new SqlConnection(_conn.Target), new SqlStep("Lookup Defaults", LookupDefaults_Script(targetTable)));
+                UnknownCustomers = grain.Get<int>("UnknownCustomers");
+                Uncategorized = grain.Get<int>("Uncategorized");
+                Unassigned = grain.Get<int>("Unassigned");
+                UnknownShippers = grain.Get<int>("UnknownShippers");
+                Assert.IsTrue(UnknownCustomers == 0 && Uncategorized == 0 && Unassigned == 0 && UnknownShippers == 0);
+
+                Log.Information("Lookup Defaults in {targetTable} -  UnknownCustomers: {UnknownCustomers}, Uncategorized: {Uncategorized}, Unassigned: {Unassigned}, UnknownShippers: {UnknownShippers}",
+                    targetTable, UnknownCustomers, Uncategorized, Unassigned, UnknownShippers);
             }
             catch (Exception ex)
             {
@@ -798,61 +871,271 @@ namespace SalesDW.Generator
             }
         }
 
-        /************************************************************************************/
-
-        public static async Task<List<CompositeKey>> GetCompositeKeys_FromFactOrderLineAsync()
+        public static async Task MissingRows_InSourceNotInTarget_VerificationAsync(int expectedResults)
         {
             try
             {
-                //// var steps = new[]
-                ////{
-                ////     new SqlStep("Script for Composite Keys from FactOrderLine", Get_CompositeKeys_Script)
-                //// };
+                var missingRows = await MissingRows_InSourceNotInTarget_QueryAsync();
 
-                //// var compositeKeys = await DbExecutor.ExecuteStepsAsync(
-                ////     () => new SqlConnection(_conn.Source), steps);
+                Assert.IsTrue(missingRows.Count() == expectedResults,
+                    $"The found count of missing rows: {missingRows.Count()} is not the expected count: {expectedResults}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Missing Rows verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task DuplicateRows_InTarget_VerificationAsync(int expectedResults)
+        {
+            try
+            {
+                var targetTable = _warehouseOptions.TargetTable;
+
+                var duplicateRows = await DuplicateRows_InTable_QueryAsync(targetTable);
+
+                Assert.IsTrue(duplicateRows.Count() == expectedResults,
+                    $"The found count of duplicate rows: {duplicateRows.Count()} is not the expected count: {expectedResults}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Duplicate Rows verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task ExtraRows_InTarget_VerificationAsync(int expectedResults)
+        {
+            try
+            {
+                var duplicateRows = await ExtraRows_InTargetNotInSource_QueryAsync();
+
+                Assert.IsTrue(duplicateRows.Count() == expectedResults,
+                    $"The found count of duplicate rows: {duplicateRows.Count()} is not the expected count: {expectedResults}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Duplicate Rows verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task RoundingErrors_InTarget_VerificationAsync(int expectedResults)
+        {
+            try
+            {
+                var roundingErrorRows = await RoundingErrors_InTarget_QueryAsync();
+
+                Assert.IsTrue(roundingErrorRows.Count() == expectedResults,
+                    $"The found Rounding Errors rows: {roundingErrorRows.Count()} is not the expected count: {expectedResults}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Rounding Errors verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task NumericDrift_InTarget_VerificationAsync(int expectedResults)
+        {
+            try
+            {
+                var numericDriftRows = await NumericDrift_InTarget_QueryAsync();
+
+                Assert.IsTrue(numericDriftRows.Count() == expectedResults,
+                    $"The found Numeric Drift rows: {numericDriftRows.Count()} is not the expected count: {expectedResults}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Numeric Drift verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task Truncation_InTarget_VerificationAsync(int expectedResults)
+        {
+            try
+            {
+                var truncatedRows = await Truncation_InTarget_QueryAsync();
+
+                Assert.IsTrue(truncatedRows.Count() == expectedResults,
+                    $"The found Truncated rows: {truncatedRows.Count()} is not the expected count: {expectedResults}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Truncation verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task StringFormat_InTarget_VerificationAsync(int expectedResults)
+        {
+            try
+            {
+                var stringFormatRows = await StringFormat_InTarget_QueryAsync();
+
+                Assert.IsTrue(stringFormatRows.Count() == expectedResults,
+                    $"The found String Format rows: {stringFormatRows.Count()} is not the expected count: {expectedResults}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during String Format verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task UnexpectedNull_InTarget_VerificationAsync(int expectedResults)
+        {
+            try
+            {
+                var unexpectedNullRows = await UnexpectedNull_InTarget_QueryAsync();
+
+                Assert.IsTrue(unexpectedNullRows.Count() == expectedResults,
+                    $"The found Unexpected Null rows: {unexpectedNullRows.Count()} is not the expected count: {expectedResults}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Unexpected Null verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task DefaultSubstitution_InTarget_VerificationAsync(int expectedResults)
+        {
+            try
+            {
+                var defaultSubstitutionRows = await DefaultSubstitution_InTarget_QueryAsync();
+
+                Assert.IsTrue(defaultSubstitutionRows.Count() == expectedResults,
+                    $"The found Default Substitution rows: {defaultSubstitutionRows.Count()} is not the expected count: {expectedResults}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Default Substitution verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task WrongLookup_InTarget_VerificationAsync(int expectedResults)
+        {
+            try
+            {
+                var wrongLookupRows = await WrongLookup_InTarget_QueryAsync();
+
+                Assert.IsTrue(wrongLookupRows.Count() == expectedResults,
+                    $"The found Wrong Lookup rows: {wrongLookupRows.Count()} is not the expected count: {expectedResults}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Wrong Lookup verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task OrphanedChild_InTarget_VerificationAsync(int expectedResults)
+        {
+            try
+            {
+                var orphanedChildRows = await OrphanedChild_InTarget_QueryAsync();
+
+                Assert.IsTrue(orphanedChildRows.Count() == expectedResults,
+                    $"The found Orphaned Child rows: {orphanedChildRows.Count()} is not the expected count: {expectedResults}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Orphaned Child verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task DateShift_InTarget_VerificationAsync(int expectedResults)
+        {
+            try
+            {
+                var dateShiftRows = await DateShift_InTarget_QueryAsync();
+
+                Assert.IsTrue(dateShiftRows.Count() == expectedResults,
+                    $"The found Date Shift rows: {dateShiftRows.Count()} is not the expected count: {expectedResults}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Date Shift verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task ColumnSwap_InTarget_VerificationAsync(int expectedResults)
+        {
+            try
+            {
+                var columnSwapRows = await ColumnSwap_InTarget_QueryAsync();
+
+                Assert.IsTrue(columnSwapRows.Count() == expectedResults,
+                    $"The found Column Swap rows: {columnSwapRows.Count()} is not the expected count: {expectedResults}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Column Swap verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task RuleViolation_InTarget_VerificationAsync(int expectedResults)
+        {
+            try
+            {
+                var ruleViolationRows = await RuleViolation_InTarget_QueryAsync();
+
+                Assert.IsTrue(ruleViolationRows.Count() == expectedResults,
+                    $"The found Rule Violation rows: {ruleViolationRows.Count()} is not the expected count: {expectedResults}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error during Rule Violation verification: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task Defects_InTarget_VerificationAsync(DefectManifest defectManifest = default(DefectManifest))
+        {
+            await MissingRows_InSourceNotInTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.MissingRows) ?? 0);
+            await DuplicateRows_InTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.DuplicateRows) ?? 0);
+            await ExtraRows_InTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.ExtraRows) ?? 0);
+            await RoundingErrors_InTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.Rounding) ?? 0);
+            await NumericDrift_InTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.NumericDrift) ?? 0);
+            await Truncation_InTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.Truncation) ?? 0);
+            await StringFormat_InTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.StringFormat) ?? 0);
+            await UnexpectedNull_InTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.UnexpectedNull) ?? 0);
+            await DefaultSubstitution_InTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.DefaultSubstitution) ?? 0);
+            await WrongLookup_InTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.WrongLookup) ?? 0);
+            await OrphanedChild_InTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.OrphanedChild) ?? 0);
+            await DateShift_InTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.DateShift) ?? 0);
+            await ColumnSwap_InTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.ColumnSwap) ?? 0);
+            await RuleViolation_InTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.RuleViolation) ?? 0);
+        }
+
+        /************************************************************************************/
+        /*      DEFECTS FINDING QUERIES
+        /************************************************************************************/
+
+        public static async Task<List<CompositeKey>> MissingRows_InSourceNotInTarget_QueryAsync()
+        {
+            try
+            {
+                var sourceTable = _warehouseOptions.SourceTable;
+                var targetTable = _warehouseOptions.TargetTable;
 
                 SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
 
                 var keyResult = await sqlExecutor.QueryAsync(
-                        new SqlStep("Script for Composite Keys from FactOrderLine", Get_CompositeKeys_Script),
+                        new SqlStep("MissingRows: in source, not in target", MissingRowsComparison_Script(sourceTable, targetTable)),
                         reader => new CompositeKey(
                         OrderId: reader.GetInt32(reader.GetOrdinal("OrderID")),
                         ProductId: reader.GetInt32(reader.GetOrdinal("ProductID"))
                     ));
 
                 List<CompositeKey> compositeKeyList = keyResult.Rows.ToList();
-
-
-
-                int commandTimeoutSeconds = 120;
-                CancellationToken ct = default;
-
-                var rows = await SQLDataQueries.QueryRowsAsync(
-                    () => new SqlConnection(_conn.Source),
-                    new SqlStep("Script for Composite Keys from FactOrderLine", Get_CompositeKeys_Script),
-                    commandTimeoutSeconds,
-                    ct);
-
-                var compositeKeys1 = rows
-                    .Select(r => new CompositeKey(
-                        Convert.ToInt32(r["OrderId"]),
-                        Convert.ToInt32(r["ProductId"])
-                    ))
-                    .ToList();
-
-                ////var compositeKeys = await SQLDataQueries.QueryMultipleRowsAsync(() => new SqlConnection(_conn.Target), new SqlStep("Composite Keys", @"
-                ////            SELECT OrderID, ProductID
-                ////            FROM dbo.FactOrderLine;"));
-                //var compositeKeyList = new List<string>();
-                ////foreach (var row in compositeKeys)
-                ////{
-                ////    var temp = row.ToString();
-                ////    ////int orderId = row.Get<string>("OrderID");
-                ////    ////int productId = row.Get<int>("ProductID");
-                ////    compositeKeyList.Add(row.ToString());  // new CompositeKey(orderId, productId));
-                ////    //Log.Information("Composite Key - OrderID: {OrderID}, ProductID: {ProductID}", orderId, productId);
-                ////}
 
                 return compositeKeyList;
             }
@@ -863,10 +1146,506 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task CopyTable_InjectDefectsAsync(string sourceTable, string targetTable)
+        public static async Task<List<CompositeKey>> ExtraRows_InTargetNotInSource_QueryAsync()
         {
+            try
+            {
+                var sourceTable = _warehouseOptions.SourceTable;
+                var targetTable = _warehouseOptions.TargetTable;
 
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
 
+                var keyResult = await sqlExecutor.QueryAsync(
+                        new SqlStep("ExtraRows: in target, not in source", ExtraRowsComparison_Script(sourceTable, targetTable)),
+                        reader => new CompositeKey(
+                        OrderId: reader.GetInt32(reader.GetOrdinal("OrderID")),
+                        ProductId: reader.GetInt32(reader.GetOrdinal("ProductID"))
+                    ));
+
+                List<CompositeKey> compositeKeyList = keyResult.Rows.ToList();
+
+                return compositeKeyList;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving composite keys from FactOrderLine: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task<List<DuplicateKey>> DuplicateRows_InTable_QueryAsync(string table)
+        {
+            try
+            {
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var duplicates = await sqlExecutor.QueryAsync(
+                    new SqlStep("DuplicateRows: same key more than once in target", DuplicateRows_Script(table)),
+                    reader => new DuplicateKey(
+                        reader.GetInt32(reader.GetOrdinal("OrderID")),
+                        reader.GetInt32(reader.GetOrdinal("ProductID")),
+                        reader.GetInt32(reader.GetOrdinal("Cnt"))));
+
+                List<DuplicateKey> duplicatesList = duplicates.Rows.ToList();
+                return duplicatesList;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving composite keys from FactOrderLine: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task<List<NumericDriftKey>> RoundingErrors_InTarget_QueryAsync()
+        {
+            try
+            {
+                var sourceTable = _warehouseOptions.SourceTable;
+                var targetTable = _warehouseOptions.TargetTable;
+
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var keyResult = await sqlExecutor.QueryAsync(
+                        new SqlStep("Rounding Errors in target", RoundingRows_Scripts(sourceTable, targetTable)),
+                        reader => new NumericDriftKey(
+                        OrderId: reader.GetInt32(reader.GetOrdinal("OrderID")),
+                        ProductId: reader.GetInt32(reader.GetOrdinal("ProductID")),
+                        AffectedColumn: reader.GetString(reader.GetOrdinal("AffectedColumn")),
+                        SourceValue: reader.GetDecimal(reader.GetOrdinal("SourceValue")),
+                        TargetValue: reader.GetDecimal(reader.GetOrdinal("TargetValue"))
+                    ));
+
+                List<NumericDriftKey> compositeKeyList = keyResult.Rows.ToList();
+
+                return compositeKeyList;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving rounding errors from FactOrderLine: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task<List<NumericDriftKey>> NumericDrift_InTarget_QueryAsync()
+        {
+            try
+            {
+                var sourceTable = _warehouseOptions.SourceTable;
+                var targetTable = _warehouseOptions.TargetTable;
+
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var keyResult = await sqlExecutor.QueryAsync(
+                        new SqlStep("Numeric Drift in target", NumericDrift_Scripts(sourceTable, targetTable)),
+                        reader => new NumericDriftKey(
+                        OrderId: reader.GetInt32(reader.GetOrdinal("OrderID")),
+                        ProductId: reader.GetInt32(reader.GetOrdinal("ProductID")),
+                        AffectedColumn: reader.GetString(reader.GetOrdinal("AffectedColumn")),
+                        SourceValue: reader.GetDecimal(reader.GetOrdinal("SourceValue")),
+                        TargetValue: reader.GetDecimal(reader.GetOrdinal("TargetValue"))
+                    ));
+
+                List<NumericDriftKey> compositeKeyList = keyResult.Rows.ToList();
+
+                return compositeKeyList;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving numeric drift errors from FactOrderLine: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task<List<Finding>> Truncation_InTarget_QueryAsync()
+        {
+            try
+            {
+                var sourceTable = _warehouseOptions.SourceTable;
+                var targetTable = _warehouseOptions.TargetTable;
+
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var temp = Truncation_Script(sourceTable, targetTable);
+
+                var keyResult = await sqlExecutor.QueryAsync(
+                        new SqlStep("Truncation in target", Truncation_Script(sourceTable, targetTable)),
+                        reader => new Finding(
+                        OrderId: reader.GetInt32(reader.GetOrdinal("OrderID")),
+                        ProductId: reader.GetInt32(reader.GetOrdinal("ProductID")),
+                        AffectedColumn: reader.GetString(reader.GetOrdinal("AffectedColumn")),
+                        SourceValue: reader.GetString(reader.GetOrdinal("SourceValue")),
+                        TargetValue: reader.GetString(reader.GetOrdinal("TargetValue"))
+                    ));
+
+                List<Finding> compositeKeyList = keyResult.Rows.ToList();
+
+                return compositeKeyList;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving truncation errors from FactOrderLine: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task<List<Finding>> StringFormat_InTarget_QueryAsync()
+        {
+            try
+            {
+                var sourceTable = _warehouseOptions.SourceTable;
+                var targetTable = _warehouseOptions.TargetTable;
+
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var keyResult = await sqlExecutor.QueryAsync(
+                        new SqlStep("String Format in target", StringFormat_Script(sourceTable, targetTable)),
+                        reader => new Finding(
+                        OrderId: reader.GetInt32(reader.GetOrdinal("OrderID")),
+                        ProductId: reader.GetInt32(reader.GetOrdinal("ProductID")),
+                        AffectedColumn: reader.GetString(reader.GetOrdinal("AffectedColumn")),
+                        SourceValue: reader.GetString(reader.GetOrdinal("SourceValue")),
+                        TargetValue: reader.GetString(reader.GetOrdinal("TargetValue"))
+                    ));
+
+                List<Finding> compositeKeyList = keyResult.Rows.ToList();
+
+                return compositeKeyList;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving string format errors from FactOrderLine: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task<List<Finding>> UnexpectedNull_InTarget_QueryAsync()
+        {
+            try
+            {
+                var sourceTable = _warehouseOptions.SourceTable;
+                var targetTable = _warehouseOptions.TargetTable;
+
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var keyResult = await sqlExecutor.QueryAsync(
+                        new SqlStep("String Format in target", UnexpectedNull_Script(sourceTable, targetTable)),
+                        reader => new Finding(
+                        OrderId: reader.GetInt32(reader.GetOrdinal("OrderID")),
+                        ProductId: reader.GetInt32(reader.GetOrdinal("ProductID")),
+                        AffectedColumn: reader.GetString(reader.GetOrdinal("AffectedColumn")),
+                        SourceValue: reader.GetString(reader.GetOrdinal("SourceValue")),
+                        TargetValue: reader.IsDBNull(reader.GetOrdinal("TargetValue"))
+                             ? null
+                             : reader.GetString(reader.GetOrdinal("TargetValue"))
+                    ));
+
+                List<Finding> compositeKeyList = keyResult.Rows.ToList();
+
+                return compositeKeyList;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving Unexpected Null errors from FactOrderLine: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task<List<Finding>> DefaultSubstitution_InTarget_QueryAsync()
+        {
+            try
+            {
+                var sourceTable = _warehouseOptions.SourceTable;
+                var targetTable = _warehouseOptions.TargetTable;
+
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var keyResult = await sqlExecutor.QueryAsync(
+                        new SqlStep("Default Substitution in target", DefaultSubstitution_Script(sourceTable, targetTable)),
+                        reader => new Finding(
+                        OrderId: reader.GetInt32(reader.GetOrdinal("OrderID")),
+                        ProductId: reader.GetInt32(reader.GetOrdinal("ProductID")),
+                        AffectedColumn: reader.GetString(reader.GetOrdinal("AffectedColumn")),
+                        SourceValue: reader.GetString(reader.GetOrdinal("SourceValue")),
+                        TargetValue: reader.GetString(reader.GetOrdinal("TargetValue"))
+                    ));
+
+                List<Finding> compositeKeyList = keyResult.Rows.ToList();
+
+                return compositeKeyList;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving Default Substitution errors from FactOrderLine: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task<List<Finding>> WrongLookup_InTarget_QueryAsync()
+        {
+            try
+            {
+                var sourceTable = _warehouseOptions.SourceTable;
+                var targetTable = _warehouseOptions.TargetTable;
+
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var keyResult = await sqlExecutor.QueryAsync(
+                        new SqlStep("Wrong Lookup in target", WrongLookup_Script(sourceTable, targetTable)),
+                        reader => new Finding(
+                        OrderId: reader.GetInt32(reader.GetOrdinal("OrderID")),
+                        ProductId: reader.GetInt32(reader.GetOrdinal("ProductID")),
+                        AffectedColumn: reader.GetString(reader.GetOrdinal("AffectedColumn")),
+                        SourceValue: reader.GetString(reader.GetOrdinal("SourceValue")),
+                        TargetValue: reader.GetString(reader.GetOrdinal("TargetValue"))
+                    ));
+
+                List<Finding> compositeKeyList = keyResult.Rows.ToList();
+
+                return compositeKeyList;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving Wrong Lookup errors from FactOrderLine: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task<List<Finding>> OrphanedChild_InTarget_QueryAsync()
+        {
+            try
+            {
+                var sourceTable = _warehouseOptions.SourceTable;
+                var targetTable = _warehouseOptions.TargetTable;
+
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var keyResult = await sqlExecutor.QueryAsync(
+                        new SqlStep("Orphaned Child in target", OrphanedChild_Script(sourceTable, targetTable)),
+                        reader => new Finding(
+                        OrderId: reader.GetInt32(reader.GetOrdinal("OrderID")),
+                        ProductId: reader.GetInt32(reader.GetOrdinal("ProductID")),
+                        AffectedColumn: reader.GetString(reader.GetOrdinal("AffectedColumn")),
+                        SourceValue: reader.GetString(reader.GetOrdinal("SourceValue")),
+                        TargetValue: reader.GetString(reader.GetOrdinal("TargetValue"))
+                    ));
+
+                List<Finding> compositeKeyList = keyResult.Rows.ToList();
+
+                return compositeKeyList;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving Orphaned Child errors from FactOrderLine: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task<List<FindingDateTime>> DateShift_InTarget_QueryAsync()
+        {
+            try
+            {
+                var sourceTable = _warehouseOptions.SourceTable;
+                var targetTable = _warehouseOptions.TargetTable;
+
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var keyResult = await sqlExecutor.QueryAsync(
+                        new SqlStep("Date Shift in target", DateShift_Script(sourceTable, targetTable)),
+                        reader => new FindingDateTime(
+                        OrderId: reader.GetInt32(reader.GetOrdinal("OrderID")),
+                        ProductId: reader.GetInt32(reader.GetOrdinal("ProductID")),
+                        AffectedColumn: reader.GetString(reader.GetOrdinal("AffectedColumn")),
+                        SourceValue: reader.GetDateTime(reader.GetOrdinal("SourceValue")),
+                        TargetValue: reader.GetDateTime(reader.GetOrdinal("TargetValue"))
+                    ));
+
+                List<FindingDateTime> compositeKeyList = keyResult.Rows.ToList();
+
+                return compositeKeyList;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving Date Shift errors from FactOrderLine: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task<List<ColumnSwapSpec>> ColumnSwap_InTarget_QueryAsync()
+        {
+            try
+            {
+                var sourceTable = _warehouseOptions.SourceTable;
+                var targetTable = _warehouseOptions.TargetTable;
+
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var keyResult = await sqlExecutor.QueryAsync(
+                        new SqlStep("Column Swap in target", ColumnSwap_Script(sourceTable, targetTable)),
+                        reader => new ColumnSwapSpec(
+                        OrderId: reader.GetInt32(reader.GetOrdinal("OrderID")),
+                        ProductId: reader.GetInt32(reader.GetOrdinal("ProductID")),
+                        SourceColumn: reader.GetString(reader.GetOrdinal("SourceColumn")),
+                        TargetColumn: reader.GetString(reader.GetOrdinal("TargetColumn")),
+                        SourceValue: reader.GetDateTime(reader.GetOrdinal("SourceValue")),
+                        TargetValue: reader.GetDateTime(reader.GetOrdinal("TargetValue"))
+                    ));
+
+                List<ColumnSwapSpec> compositeKeyList = keyResult.Rows.ToList();
+
+                return compositeKeyList;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving Date Shift errors from FactOrderLine: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task<List<RuleViolationSpec>> RuleViolation_InTarget_QueryAsync()
+        {
+            try
+            {
+                var sourceTable = _warehouseOptions.SourceTable;
+                var targetTable = _warehouseOptions.TargetTable;
+
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var keyResult = await sqlExecutor.QueryAsync(
+                        new SqlStep("Date Shift in target", RuleViolation_Script(sourceTable, targetTable)),
+                        reader => new RuleViolationSpec(
+                        OrderId: reader.GetInt32(reader.GetOrdinal("OrderID")),
+                        ProductId: reader.GetInt32(reader.GetOrdinal("ProductID")),
+                        Quantity: Convert.ToInt32(reader.GetValue(reader.GetOrdinal("Quantity"))),
+                        UnitPrice: reader.GetDecimal(reader.GetOrdinal("UnitPrice")),
+                        DiscountPct: reader.GetDecimal(reader.GetOrdinal("DiscountPct"))
+                    ));
+
+                List<RuleViolationSpec> compositeKeyList = keyResult.Rows.ToList();
+
+                return compositeKeyList;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving Rule Violation errors from FactOrderLine: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        /************************************************************************************/
+
+        public static async Task<List<CompositeKey>> GetCompositeKeys_FromFactOrderLineAsync()
+        {
+            try
+            {
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var keyResult = await sqlExecutor.QueryAsync(
+                        new SqlStep("Script for Composite Keys from FactOrderLine", Get_CompositeKeys_Script(_warehouseOptions.TargetTable)),
+                        reader => new CompositeKey(
+                        OrderId: reader.GetInt32(reader.GetOrdinal("OrderID")),
+                        ProductId: reader.GetInt32(reader.GetOrdinal("ProductID"))
+                    ));
+
+                List<CompositeKey> compositeKeyList = keyResult.Rows.ToList();
+
+                return compositeKeyList;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving composite keys from FactOrderLine: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task<string> GetRandomCustomerName(int seed, string CustomerID)
+        {
+            try
+            {
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var parameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["@CustomerID"] = CustomerID,
+                    ["@Seed"] = seed
+                };
+
+                var randomCustomerNameResult = await sqlExecutor.QueryAsync(
+                    new SqlStep("Get Random Customer Name", SQLDefectInjectionScripts.BusinessLogic_RandomCustomerName_Template, parameters),
+                    reader => reader.GetString(reader.GetOrdinal("CustomerName")));
+
+                return randomCustomerNameResult.Rows.ToList()[0];
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving random customer name: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        public static async Task<string> GetOrphanedChild(Random rng, string tableName)
+        {
+            try
+            {
+                SqlExecutor sqlExecutor = new SqlExecutor(() => new SqlConnection(_conn.Source));
+
+                var f = new Faker("en_US") { Random = new Randomizer(rng.Next()) };
+                var employeeName = Truncate(f.Name.FullName(), 40);
+                bool isValid = false;
+
+                while (!isValid)
+                {
+                    var parameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["@EmployeeName"] = employeeName
+                    };
+
+                    var valueEmployeeName = await sqlExecutor.QueryAsync(
+                        new SqlStep("Verify Employee Name is NOT among existing employees", SQLDefectInjectionScripts.BusinessLogic_OrphanedChild_Template, parameters),
+                        reader => reader.GetInt32(reader.GetOrdinal("ExistingCount")));
+
+                    if (int.Parse(valueEmployeeName.Rows.ToList()[0].ToString()) == 0)
+                    {
+                        isValid = true;
+                    }
+                    else
+                    {
+                        employeeName = Truncate(f.Name.FullName(), 40);
+                    }
+                }
+
+                return employeeName;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Error retrieving random customer name: {Message}", ex.Message);
+                throw;
+            }
+        }
+
+        /************************************************************************************/
+
+        public record DuplicateKey(int OrderId, int ProductId, int Count);
+
+        public record NumericDriftKey(int OrderId, int ProductId, string AffectedColumn, decimal SourceValue, decimal TargetValue);
+
+        public record ColumnSpec(string Name, Type Type);
+
+        public record Finding(int OrderId, int ProductId, string AffectedColumn, string? SourceValue, string? TargetValue);
+
+        public record FindingDateTime(int OrderId, int ProductId, string AffectedColumn, DateTime SourceValue, DateTime TargetValue);
+
+        public record ColumnSwapSpec(int OrderId, int ProductId, string SourceColumn, string TargetColumn, DateTime SourceValue, DateTime TargetValue);
+
+        public record RuleViolationSpec(int OrderId, int ProductId, int Quantity, decimal UnitPrice, decimal DiscountPct);
+
+        public static string Truncate(string? value, int maxLength)
+        {
+            if (string.IsNullOrEmpty(value) || maxLength <= 0)
+            {
+                return value == null ? string.Empty : string.Empty; // Or return value if null
+            }
+
+            return value.Length <= maxLength ? value : value.Substring(0, maxLength);
         }
     }
 }
