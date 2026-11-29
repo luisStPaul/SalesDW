@@ -50,44 +50,16 @@ namespace SalesDW.Generator
                 await DataCreation_GrainCheck_VerificationAsync();
                 await DataCreation_LookupDefaults_VerificationAsync();
 
-                ////await MissingRows_InSourceNotInTarget_VerificationAsync(expectedResults: 0);
-                ////await DuplicateRows_InTarget_VerificationAsync(expectedResults: 0);
-                ////await ExtraRows_InTarget_VerificationAsync(expectedResults: 0);
-                ////await RoundingErrors_InTarget_VerificationAsync(expectedResults: 0);
-                ////await NumericDrift_InTarget_VerificationAsync(0);
-                ////await Truncation_InTarget_VerificationAsync(0);
-                ////await StringFormat_InTarget_VerificationAsync(0);
-                ////await UnexpectedNull_InTarget_VerificationAsync(0);
-                ////await DefaultSubstitution_InTarget_VerificationAsync(0);
-                ////await WrongLookup_InTarget_VerificationAsync(0);
-                ////await OrphanedChild_InTarget_VerificationAsync(0);
-                ////await DateShift_InTarget_VerificationAsync(0);
-                ////await ColumnSwap_InTarget_VerificationAsync(0);
-                ////await RuleViolation_InTarget_VerificationAsync(0);
-
-                await Defects_InTarget_VerificationAsync();
+                // verify there are no defects detected BEFORE they are injected
+                await Defects_InTarget_CountVerificationAsync();
 
                 var defectManifest = await defectInjector.InjectDefectsAsync(
                     compositeKeys,
                     defectInjectionSettings.DefectSpecs,
                     settings.Run.EffectiveSeed);
 
-                ////await MissingRows_InSourceNotInTarget_VerificationAsync(defectManifest.DefectCount(DefectType.MissingRows));
-                ////await DuplicateRows_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.DuplicateRows));
-                ////await ExtraRows_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.ExtraRows));
-                ////await RoundingErrors_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.Rounding));
-                ////await NumericDrift_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.NumericDrift));
-                ////await Truncation_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.Truncation));
-                ////await StringFormat_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.StringFormat));
-                ////await UnexpectedNull_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.UnexpectedNull));
-                ////await DefaultSubstitution_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.DefaultSubstitution));
-                ////await WrongLookup_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.WrongLookup));
-                ////await OrphanedChild_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.OrphanedChild));
-                ////await DateShift_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.DateShift));
-                ////await ColumnSwap_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.ColumnSwap));
-                ////await RuleViolation_InTarget_VerificationAsync(defectManifest.DefectCount(DefectType.RuleViolation));
-
-                await Defects_InTarget_VerificationAsync(defectManifest);
+                // verify the count of each one of the injected defects on the target database
+                await Defects_InTarget_CountVerificationAsync(defectManifest);
 
                 finalStatus = RunStatus.Completed;
             }

@@ -188,7 +188,6 @@ namespace SalesDW.Generator.DefectInjection
                             ct);
                         manifest.Add(tempEntry);
                     }
-
                 }
 
                 await tx.CommitAsync(ct);
@@ -398,15 +397,6 @@ namespace SalesDW.Generator.DefectInjection
                         var columnToNullify = defectSpec.Column;
                         string[] unexpectedNullParams = { _tableName, columnToNullify };
 
-                        ////var makeColumnNullableScript = BuildSql(MakeColumnNullable_Template, unexpectedNullParams);
-                        ////var makeColumnNullableParameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
-                        ////{
-                        ////    ["@ColumnName"] = columnToNullify,
-                        ////};
-                        ////var makeColumnNullableStep = new SqlStep($"Making column nullable in {_tableName} for Key ({key.OrderId}, {key.ProductId})", makeColumnNullableScript, makeColumnNullableParameters);
-                        ////await DbExecutor.ExecuteAsync(conn, tx, makeColumnNullableStep, ct: ct);
-
-
                         var unexpectedNullScript = BuildSql(Nullability_UnexpectedNull_Template, unexpectedNullParams);
                         var unexpectedNullParameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                         {
@@ -416,42 +406,6 @@ namespace SalesDW.Generator.DefectInjection
                         };
                         var unexpectedNullStep = new SqlStep($"OrphanedChild row in {_tableName} for Key ({key.OrderId}, {key.ProductId})", unexpectedNullScript, unexpectedNullParameters);
                         await DbExecutor.ExecuteAsync(conn, tx, unexpectedNullStep, ct: ct);
-
-
-
-
-
-
-
-
-                        ////var unexpectedNullStep = CreateStepForKey(
-                        ////    description: $"UnexpectedNull row in {_tableName} for Key ({key.OrderId}, {key.ProductId})",
-                        ////    template: Nullability_UnexpectedNull_Template,
-                        ////    key: key,
-                        ////   _tableName,
-                        ////   columnToNullify,
-                        ////    "NULL"
-                        ////   );
-                        ////try
-                        ////{
-                        ////    await DbExecutor.ExecuteAsync(conn, tx, unexpectedNullStep, ct: ct);
-                        ////}
-                        ////catch (SqlException ex) when (ex.Number == 515)
-                        ////{
-                        ////    Log.Warning("NULL rejected for {Column} on {Key}; skipping defect", columnToNullify, key);
-                        ////}
-
-                        ////string tempStr = @"UPDATE {0} SET {1} = ' ' WHERE OrderID = @OrderId AND ProductID = @ProductId;";
-                        ////string sql = string.Format(tempStr,
-                        ////    _tableName,
-                        ////    columnToNullify);
-                        ////unexpectedNullStep = CreateStepForKey(
-                        ////    description: $"UnexpectedNull row in {_tableName} for Key ({key.OrderId}, {key.ProductId})",
-                        ////    template: sql,
-                        ////    key: key,
-                        ////   _tableName
-                        ////   );
-                        ////await DbExecutor.ExecuteAsync(conn, tx, unexpectedNullStep, ct: ct);
 
                         defectManifestEntryResult.AffectedColumn = columnToNullify;
                         defectManifestEntryResult.OriginalValue = originalRow[columnToNullify]?.ToString();
@@ -508,11 +462,7 @@ namespace SalesDW.Generator.DefectInjection
                         };
 
                         var wrongLookupStep = new SqlStep($"WrongLookup row in {_tableName} for Key ({key.OrderId}, {key.ProductId})", tempSql, myParams);
-
-
-
                         await DbExecutor.ExecuteAsync(conn, tx, wrongLookupStep, ct: ct);
-
 
                         defectManifestEntryResult.AffectedColumn = columnToWrongLookup;
                         defectManifestEntryResult.OriginalValue = originalRow[columnToWrongLookup]?.ToString();

@@ -1097,7 +1097,7 @@ namespace SalesDW.Generator
             }
         }
 
-        public static async Task Defects_InTarget_VerificationAsync(DefectManifest defectManifest = default(DefectManifest))
+        public static async Task Defects_InTarget_CountVerificationAsync(DefectManifest defectManifest = default(DefectManifest))
         {
             await MissingRows_InSourceNotInTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.MissingRows) ?? 0);
             await DuplicateRows_InTarget_VerificationAsync(defectManifest?.DefectCount(DefectType.DuplicateRows) ?? 0);

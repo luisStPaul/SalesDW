@@ -253,8 +253,10 @@
         public static string Relational_WrongLookup_Template = @"
             UPDATE {0} SET {1} = @CustomerName WHERE OrderID = @OrderId AND ProductID = @ProductId;";
 
-        public const string BusinessLogic_RandomCustomerName_Template = @"
-            SELECT TOP 1 UPPER(CompanyName) AS CustomerName FROM Customers WHERE CustomerID <> @CustomerID ORDER BY HASHBYTES('SHA2_256', CONCAT(CustomerID, '|', @Seed));";
+        public const string BusinessLogic_RandomCustomerName_Template = @"SELECT TOP 1 CustomerName
+            FROM (SELECT DISTINCT CustomerID, CustomerName FROM [Northwind].[src].[FactOrderLine]) c
+            WHERE CustomerID <> @CustomerID
+            ORDER BY HASHBYTES('SHA2_256', CONCAT(CustomerID, '|', @Seed));";
 
         /*************************** Business Logic Defects *********************/
 
