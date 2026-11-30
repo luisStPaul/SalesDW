@@ -8,7 +8,7 @@
     "Run": {
       "RunName": "local-dev",
       "RandomMode": "Deterministic", // Deterministic (seeded, repeatable) | Random (NEWID, different every run)
-      "Seed": 123456, // used only when RandomMode = Deterministic
+      "Seed": 83726928, // used only when RandomMode = Deterministic
       "DryRun": false, // true = log the generated SQL, execute nothing
       "AllowedDatabases": [ "Northwind", "NorthwindDW" ] // safety: refuse to modify any other database
     },
@@ -121,72 +121,72 @@
         {
           "Type": "MissingRows",
           "Column": null,
-          "Count": 28
+          "Count": 1
         },
         {
           "Type": "DuplicateRows",
           "Column": null,
-          "Count": 20
+          "Count": 1
         },
         {
           "Type": "ExtraRows",
           "Column": null,
-          "Count": 17
+          "Count": 1
         },
         {
           "Type": "NumericDrift",
           "Column": "NetAmount",
-          "Count": 10
+          "Count": 1
         },
         {
           "Type": "Rounding",
           "Column": "UnitPrice",
-          "Count": 15
+          "Count": 1
         },
         {
           "Type": "Truncation",
           "Column": "ProductName",
-          "Count": 26
+          "Count": 1
         },
         {
           "Type": "StringFormat",
           "Column": "CustomerName",
-          "Count": 19
+          "Count": 1
         },
         {
           "Type": "DateShift",
           "Column": "OrderDate",
-          "Count": 12
+          "Count": 1
         },
         {
           "Type": "ColumnSwap",
           "Column": "OrderModifiedAt",
-          "Count": 10
+          "Count": 1
         },
         {
           "Type": "UnexpectedNull",
           "Column": "ProductName",
-          "Count": 14
+          "Count": 1
         },
         {
           "Type": "DefaultSubstitution",
           "Column": "CustomerName",
-          "Count": 17
+          "Count": 1
         },
         {
           "Type": "OrphanedChild",
           "Column": "EmployeeName",
-          "Count": 29
+          "Count": 1
         },
         {
           "Type": "WrongLookup",
           "Column": "CustomerName",
-          "Count": 35
+          "Count": 1
         },
         {
           "Type": "RuleViolation",
           "Column": "Quantity",
-          "Count": 28
+          "Count": 1
         }
       ]
     }

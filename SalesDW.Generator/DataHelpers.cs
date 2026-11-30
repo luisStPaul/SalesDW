@@ -776,7 +776,7 @@ namespace SalesDW.Generator
 
                 Log.Information("Grain check for {sourceTable} -  SourceLines: {SourceLines}, TargetRows: {TargetRows}, DuplicateKeys: {DuplicateKeys}", sourceTable, sourceLines, targetRows, duplicateKeys);
 
-                var targetTable = _warehouseOptions.SourceTable;
+                var targetTable = _warehouseOptions.TargetTable;
 
                 grain = await SQLDataQueries.QuerySingleRowAsync(() => new SqlConnection(_conn.Target),
                     new SqlStep("Grain check", GrainCheck_Script(targetTable)));
@@ -811,7 +811,7 @@ namespace SalesDW.Generator
                 Log.Information("Lookup Defaults in {sourceTable} -  UnknownCustomers: {UnknownCustomers}, Uncategorized: {Uncategorized}, Unassigned: {Unassigned}, UnknownShippers: {UnknownShippers}",
                     sourceTable, UnknownCustomers, Uncategorized, Unassigned, UnknownShippers);
 
-                var targetTable = _warehouseOptions.SourceTable;
+                var targetTable = _warehouseOptions.TargetTable;
 
                 grain = await SQLDataQueries.QuerySingleRowAsync(() => new SqlConnection(_conn.Target), new SqlStep("Lookup Defaults", LookupDefaults_Script(targetTable)));
                 UnknownCustomers = grain.Get<int>("UnknownCustomers");
