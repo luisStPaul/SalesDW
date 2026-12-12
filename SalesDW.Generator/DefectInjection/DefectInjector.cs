@@ -1,7 +1,6 @@
 ﻿using Bogus;
 using DataValidation.Core.Configuration;
 using DataValidation.Core.Data;
-using DataValidation.Core.Utilities;
 using Microsoft.Data.SqlClient;
 using Serilog;
 using System.Data.Common;
@@ -9,7 +8,6 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using static DataValidation.Core.Data.SqlModels;
-using static DataValidation.Core.Utilities.UtilityHelpers;
 using static SalesDW.Generator.DataHelpers;
 using static SalesDW.Generator.DefectInjection.SQLDefectInjectionScripts;
 using static SalesDW.Generator.NorthwindDataHelpers;
@@ -50,16 +48,14 @@ namespace SalesDW.Generator.DefectInjection
         }
 
         public async Task<DefectManifest> InjectDefectsAsync(
-            List<CompositeKey> sortedCleanKeys,
+            List<CompositeKey> pool,
             List<DefectSpecification> defectSpecs,
             int effectiveSeed,
             CancellationToken ct = default)
         {
             DefectManifest manifest = new DefectManifest { Seed = _seed };
 
-            // 1. Copy and deterministically shuffle the pre-sorted keys (Fisher-Yates)
-            sortedCleanKeys.Shuffle(effectiveSeed);
-            var pool = sortedCleanKeys;
+            //var pool = sortedCleanKeys;
 
             int cursor = 0;
 
@@ -198,9 +194,9 @@ namespace SalesDW.Generator.DefectInjection
                     WriteIndented = true
                 };
 
-                DefectLog.Information("\n\n{DefectManifest}", JsonSerializer.Serialize(manifest.DefectEntry, options));
+                //DefectLog.Information("\n\n{DefectManifest}", JsonSerializer.Serialize(manifest.DefectList, options));
 
-                var keys = manifest.DefectEntry
+                var keys = manifest.DefectList
                     .Select(e => (e.Key.OrderId, e.Key.ProductId))
                     .Distinct()
                     .ToList();
@@ -217,6 +213,8 @@ namespace SalesDW.Generator.DefectInjection
                      AND f.ProductID = k.ProductID;
                     """;
                 DefectLog.Information("\n\n{sql}", sql);
+
+                pool.RemoveRange(0, cursor); // Remove the processed keys from the pool
 
                 return manifest;
             }

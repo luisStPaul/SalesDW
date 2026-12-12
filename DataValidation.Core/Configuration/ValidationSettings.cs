@@ -321,6 +321,54 @@ namespace DataValidation.Core.Configuration
 
         public List<DefectSpecification> DefectSpecs { get; set; } = new();
 
+        /// <summary>
+        /// Clones a baseline list of DefectSpecifications (preserving Type and Column)
+        /// and assigns a new random Count within [minValue, maxValue] to each entry.
+        /// </summary>
+        public static List<DefectSpecification> GenerateRandomFromTemplate(
+            IEnumerable<DefectSpecification> templateSpecs,
+            int minValue,
+            int maxValue)
+        {
+            if (templateSpecs is null)
+                throw new ArgumentNullException(nameof(templateSpecs));
+            if (minValue > maxValue)
+                throw new ArgumentException("minValue cannot be greater than maxValue.");
+
+            return templateSpecs
+                .Select(spec => new DefectSpecification
+                {
+                    Type = spec.Type,
+                    Column = spec.Column,
+                    Count = Random.Shared.Next(minValue, maxValue + 1)
+                })
+                .ToList();
+        }
+
+        /// <summary>
+        /// Sums the Counts of two DefectSpecification lists matching on both Type and Column.
+        /// </summary>
+        public static List<DefectSpecification> MergeDefectCounts(
+            IEnumerable<DefectSpecification>? first,
+            IEnumerable<DefectSpecification>? second)
+        {
+            var combined = (first ?? Enumerable.Empty<DefectSpecification>())
+                .Concat(second ?? Enumerable.Empty<DefectSpecification>());
+
+            return combined
+                .GroupBy(d => (
+                    Type: d.Type.Trim().ToUpperInvariant(),
+                    Column: d.Column?.Trim()
+                ))
+                .Select(group => new DefectSpecification
+                {
+                    Type = group.First().Type,
+                    Column = group.First().Column,
+                    Count = group.Sum(d => d.Count)
+                })
+                .ToList();
+        }
+
     }
 
     public enum DefectType

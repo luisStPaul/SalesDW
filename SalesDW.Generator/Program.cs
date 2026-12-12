@@ -1,5 +1,6 @@
 ﻿using DataValidation.Core.Configuration;
 using DataValidation.Core.Logging;
+using DataValidation.Core.Utilities;
 using SalesDW.Generator.DefectInjection;
 using Serilog;
 using System.Text.Json;
@@ -20,6 +21,7 @@ namespace SalesDW.Generator
             var settings = SettingsLoader.Load();
             var connString = settings.Connections;
             var defectInjectionSettings = settings.DefectSpecifications;
+            //var temp = JsonSerializer.Serialize(defectInjectionSettings, new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() }, WriteIndented = true });
             var runId = await InitializeLoggingAsync();
             var DefectLog = Log.ForContext("DefectSpec", true);
             Log.Information("RandomMode: {Mode} - Seed: {Seed}", settings.Run.RandomMode, settings.Run.EffectiveSeed);
@@ -47,12 +49,17 @@ namespace SalesDW.Generator
 
                 var compositeKeys = await GetCompositeKeys_FromFactOrderLineAsync();
 
+                // Copy and deterministically shuffle the pre-sorted keys (Fisher-Yates)
+                compositeKeys.Shuffle(settings.Run.EffectiveSeed);
+
+                // Verify the number of rows in the target table matches the number of composite keys
                 await DataCreation_GrainCheck_VerificationAsync();
                 await DataCreation_LookupDefaults_VerificationAsync();
 
                 // verify there are no defects detected BEFORE they are injected
                 await Defects_InTarget_CountVerificationAsync();
 
+                // First Pass - Inject defects into the target table
                 var defectManifest = await defectInjector.InjectDefectsAsync(
                     compositeKeys,
                     defectInjectionSettings.DefectSpecs,
@@ -60,6 +67,39 @@ namespace SalesDW.Generator
 
                 // verify the count of each one of the injected defects on the target database
                 await Defects_InTarget_CountVerificationAsync(defectManifest);
+
+                // Track the running total of all injected defects across passes
+                List<DefectSpecification> cumulativeSpecs = DefectSpecifications.MergeDefectCounts(defectInjectionSettings.DefectSpecs, null);
+
+                // 2. Subsequent Iterative Passes
+                int numberOfRounds = 3;
+                for (int round = 1; round <= numberOfRounds; round++)
+                {
+                    // Generate a fresh batch of random defects based on the config template
+                    List<DefectSpecification> newBatch = DefectSpecifications.GenerateRandomFromTemplate(defectInjectionSettings.DefectSpecs, minValue: 1, maxValue: 5);
+
+                    // New Pass - Inject defects into the target table
+                    var newDefectManifest = await defectInjector.InjectDefectsAsync(
+                    compositeKeys,
+                    newBatch,
+                    settings.Run.EffectiveSeed);
+
+                    defectManifest.AddManifest(newDefectManifest);
+
+                    // Update the running total (Expected = Previous Total + New Batch)
+                    cumulativeSpecs = DefectSpecifications.MergeDefectCounts(cumulativeSpecs, newBatch);
+
+                    // verify the count of each one of the injected defects on the target database
+                    await Defects_InTarget_CountVerificationAsync(defectManifest);
+
+                }
+
+                var options = new JsonSerializerOptions
+                {
+                    Converters = { new JsonStringEnumConverter() },
+                    WriteIndented = true
+                };
+                DefectLog.Information("\n\n{DefectManifest}", JsonSerializer.Serialize(defectManifest.DefectList, options));
 
                 finalStatus = RunStatus.Completed;
             }

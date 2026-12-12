@@ -14,23 +14,31 @@ namespace SalesDW.Generator.DefectInjection
             GeneratedAtUtc = DateTime.UtcNow;
         }
 
-        private readonly List<DefectManifestEntry> _defectEntry = new();
+        private readonly List<DefectManifestEntry> _defectList = new();
 
         public int Seed { get; set; }
 
         public DateTime GeneratedAtUtc { get; set; } = DateTime.UtcNow;
 
-        public IReadOnlyList<DefectManifestEntry> DefectEntry => _defectEntry;
+        public IReadOnlyList<DefectManifestEntry> DefectList => _defectList;
 
         public void Add(DefectManifestEntry entry)
         {
             entry.DefectID = Interlocked.Increment(ref _nextId) - 1;
-            _defectEntry.Add(entry);
+            _defectList.Add(entry);
+        }
+
+        public void AddManifest(DefectManifest defectManifest)
+        {
+            foreach (var entry in defectManifest.DefectList)
+            {
+                Add(entry);
+            }
         }
 
         public int DefectCount(DefectType defectType)
         {
-            return DefectEntry.Count(e => e.Type == defectType);
+            return DefectList.Count(e => e.Type == defectType);
         }
     }
 
