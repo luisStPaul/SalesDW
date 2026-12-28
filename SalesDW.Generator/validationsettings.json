@@ -10,6 +10,7 @@
       "RandomMode": "Deterministic", // Deterministic (seeded, repeatable) | Random (NEWID, different every run)
       "Seed": 83726928, // used only when RandomMode = Deterministic
       "DryRun": false, // true = log the generated SQL, execute nothing
+      "Iterations": 5, // repeat the whole run this many times (with different defects each time)
       "AllowedDatabases": [ "Northwind", "NorthwindDW" ] // safety: refuse to modify any other database
     },
 

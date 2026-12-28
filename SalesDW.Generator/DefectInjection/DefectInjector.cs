@@ -55,8 +55,6 @@ namespace SalesDW.Generator.DefectInjection
         {
             DefectManifest manifest = new DefectManifest { Seed = _seed };
 
-            //var pool = sortedCleanKeys;
-
             int cursor = 0;
 
             await using var conn = new SqlConnection(_connectionString);
@@ -194,7 +192,7 @@ namespace SalesDW.Generator.DefectInjection
                     WriteIndented = true
                 };
 
-                //DefectLog.Information("\n\n{DefectManifest}", JsonSerializer.Serialize(manifest.DefectList, options));
+                DefectLog.Information("\n\n{DefectManifest}", JsonSerializer.Serialize(manifest.DefectList, options));
 
                 var keys = manifest.DefectList
                     .Select(e => (e.Key.OrderId, e.Key.ProductId))
@@ -427,7 +425,7 @@ namespace SalesDW.Generator.DefectInjection
                     case DefectType.OrphanedChild:
                         var columnToOrphan = defectSpec.Column;
 
-                        var orphanedChild = GetOrphanedChild(_rng, _tableName).Result;
+                        var orphanedChild = GetOrphanedChildAsync(_rng, _tableName).Result;
 
                         string[] sqlParams = { _tableName, columnToOrphan };
                         var sql2 = BuildSql(Relational_OrphanedChild_Template, sqlParams);
@@ -448,7 +446,7 @@ namespace SalesDW.Generator.DefectInjection
                         break;
 
                     case DefectType.WrongLookup:
-                        var randomCustomerName = await GetRandomCustomerName(_rng.Next(), originalRow["CustomerID"]?.ToString() ?? string.Empty);
+                        var randomCustomerName = await GetRandomCustomerNameAsync(_rng.Next(), originalRow["CustomerID"]?.ToString() ?? string.Empty);
                         var columnToWrongLookup = defectSpec.Column;
 
                         var tempSql = BuildSql(Relational_WrongLookup_Template, _tableName, columnToWrongLookup);

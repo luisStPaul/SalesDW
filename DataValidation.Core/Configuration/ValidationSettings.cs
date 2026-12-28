@@ -178,6 +178,8 @@ namespace DataValidation.Core.Configuration
 
         public bool DryRun { get; set; }
 
+        public int Iterations { get; set; } = 1;
+
         public List<string> AllowedDatabases { get; set; } = new();
 
         // The seed this run actually uses. Resolved on first access, then fixed for the run.
@@ -327,6 +329,7 @@ namespace DataValidation.Core.Configuration
         /// </summary>
         public static List<DefectSpecification> GenerateRandomFromTemplate(
             IEnumerable<DefectSpecification> templateSpecs,
+            Random rng,
             int minValue,
             int maxValue)
         {
@@ -340,7 +343,7 @@ namespace DataValidation.Core.Configuration
                 {
                     Type = spec.Type,
                     Column = spec.Column,
-                    Count = Random.Shared.Next(minValue, maxValue + 1)
+                    Count = rng.Next(minValue, maxValue + 1)
                 })
                 .ToList();
         }

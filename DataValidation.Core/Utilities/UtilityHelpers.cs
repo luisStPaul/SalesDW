@@ -19,6 +19,21 @@
             }
         }
 
+        public static void Shuffle<T>(this IList<T> list, Random rng)
+        {
+            int n = list.Count;
+
+            for (int i = n - 1; i > 0; i--)
+            {
+                // Pick a random index from 0 to i (inclusive)
+                // Note: Random.Next(maxValue) is exclusive of maxValue, so we pass i + 1
+                int j = rng.Next(i + 1);
+
+                // Swap the elements using C# tuple deconstruction
+                (list[i], list[j]) = (list[j], list[i]);
+            }
+        }
+
         public static bool ListsEqual<T>(IReadOnlyList<T> expected, IReadOnlyList<T> actual, Func<T, T, bool> equals)
         {
             if (expected.Count != actual.Count) return false;

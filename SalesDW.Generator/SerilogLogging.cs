@@ -16,17 +16,6 @@ namespace SalesDW.Generator
             var logPath = Path.Combine(settings.Reporting.OutputFolder, $"run_{runId}.log");
             var defectSpecificationsPath = Path.Combine(settings.Reporting.OutputFolder, $"DefectSpecifications_{runId}.json");
 
-            ////Log.Logger = new LoggerConfiguration()
-            ////    .MinimumLevel.Debug()
-            ////    .Enrich.WithProperty("RunId", runId)
-            ////    .WriteTo.Console(outputTemplate:
-            ////        "{Timestamp:HH:mm:ss} [{Level:u3}] {Message:lj}{NewLine}{Exception}")
-            ////    .WriteTo.File(logPath, outputTemplate:
-            ////        "{Timestamp:yyyy-MM-dd HH:mm:ss.fff} [{Level:u3}] {Message:lj}{NewLine}{Exception}")
-            ////    .WriteTo.File(defectSpecificationsPath, outputTemplate:
-            ////        "{Message:lj}{NewLine}{Exception}")
-            ////    .CreateLogger();
-
             Log.Logger = new LoggerConfiguration()
             .MinimumLevel.Debug()
             .Enrich.WithProperty("RunId", runId)
